@@ -1,0 +1,1893 @@
+# turnip
+
+turnip organizes audio files, and it specializes in DJ mixes (radio shows,
+podcasts and live sets), which are often downloaded or ripped and so tend to
+have missing, inconsistent or junk metadata.
+
+turnip is written in [V](https://vlang.io). It's a CLI and a web app.
+
+## Goals
+
+1. **Organize audio files, with DJ mixes first.** A mix isn't an album track: it
+   belongs to a show and an episode, it's long, and it has a tracklist inside
+   it. turnip should understand that, rather than treating a mix as a single
+   very long song.
+
+2. **The file tags are the source of truth.** turnip has its own database, but
+   as much data as possible is kept in the tags of the files themselves. The
+   database is an index that can be rebuilt from the files, so the files stay
+   useful in any other player and nothing is lost if the database is.
+
+3. **One file for the database.** A `.turnip` file is just a
+   [vsql](https://github.com/elliotchance/vsql) database, so it can be opened
+   and queried with the vsql tools as well.
+
+## Status
+
+turnip is at the very beginning. What works:
+
+- `turnip init` creates a new database.
+- `turnip sync` scans files and directories for audio files and adds them to
+  the database, with the tracks from their cue sheets.
+- `turnip mixes`, `turnip tracklists`, `turnip tracks`, `turnip artists`,
+  `turnip groupings`, `turnip genres` and `turnip labels` list what is in the
+  database with a query, which is SQL.
+- `turnip mixes` can also set the fields of the mixes, which writes the tags of
+  their files.
+- `turnip fields` shows the fields that a query can use.
+- `turnip app` starts the web app, which lists the same things with the same
+  queries, in tabs that can be added and removed.
+- `turnip view` lists what a view of the app has, and `turnip views` lists,
+  adds, changes and removes the views.
+- `turnip organize` moves the files of the mixes into a directory, by their
+  fields, and `-organize` does it as the fields are set.
+- `turnip settings` lists and changes the settings.
+- `turnip stats` shows the totals of everything in the database.
+
+## Requirements
+
+- [V](https://vlang.io)
+- [vsql](https://github.com/elliotchance/vsql). The version is pinned in `v.mod`
+  (and `v.mod.lock`), so install it by running `v install` in this directory.
+- `ffprobe` and `ffmpeg` (of [FFmpeg](https://ffmpeg.org)) must be in the
+  `PATH`. `ffprobe` is used to read the tags and audio properties of the files,
+  and `ffmpeg` to make their cover art smaller. The ID3 frames that it doesn't
+  report (such as the `GRP1` grouping of Apple Music) are read by turnip
+  itself, as is the cover art of an ID3 tag (`APIC`): `ffmpeg` reads the whole
+  of an audio file to find it, which takes seconds for a long mix. `ffmpeg`
+  still reads the cover art of other files, such as `.m4a`.
+
+## Build
+
+```sh
+v -o turnip .
+```
+
+The tests are run with `v test .`. The ones that write audio files do it to
+copies of the tiny MP3 files of `testdata` (a fifth of a second of silence each,
+with a tag of ID3v2.4, of ID3v2.3 and without one), and they need `ffprobe` as
+`turnip sync` does.
+
+## Usage
+
+### turnip init
+
+```sh
+turnip init [path]
+```
+
+Creates a new database. Without `path` it creates `db.turnip` in the current
+directory. It's an error if the file already exists. A database that was made
+by an older turnip is upgraded when it's opened (see [Database](#database)).
+
+The new database has a view for each tab of the [app](#turnip-app).
+
+### turnip sync
+
+```sh
+turnip sync [--db path] [-force] [-remove] [-dry-run] [-organize] [path...]
+```
+
+Scans each `path` (a file, or a directory that's scanned recursively) for audio
+files and adds them to the database. Without a `path` the root directory of the
+[settings](#turnip-settings) is scanned, and it's an error if that isn't set. A file that's already in the database is only read again if its
+modified time has changed, so it's cheap to run again. `--force` reads every
+file again regardless.
+
+The cover art of each file is read as well. It's made smaller to fit in 256x256
+if it's larger than that, and the same cover art of several files is only kept
+once. The format, size and dimensions of the cover art as it is in the file are
+kept on the mix.
+
+Each `path` is done in two passes. The first is the audio files. The second is
+the cue sheets (`.cue`): for each one, if the audio file that it points to
+exists and is in the database, the cue sheet is recorded for that file and its
+tracklist is loaded, which replaces the tracklist of its file. A cue sheet that
+was loaded before is skipped if its modified time is the same as it was then
+(`cue_modified_time`), which is the only way that a sync knows a cue sheet has
+changed, unless its audio file was read again. `--force` loads every cue sheet
+again, such as after changing the label settings. The text of the tracklist of each mix is written at the
+end (everything else that is calculated from other rows, such as how many mixes
+an artist has, is calculated whenever it's queried, see
+[Database](#database)).
+
+The last step of a sync is a `VACUUM`, which keeps the database file small.
+
+With `-organize` the files that the sync added or updated are then moved to
+where they go in the root directory, as [turnip organize](#turnip-organize)
+does (the others aren't). It's an error before anything is synced if the root
+directory isn't set.
+
+`sync` only adds and updates, so a file that has been moved or removed stays in
+the database, unless `-remove` is used. Then the mixes in the paths that are
+synced whose files don't exist any more are removed, with their tracklists,
+listens and addresses (the tracks and the names stay). A mix that isn't in the
+paths isn't removed, as its file may only be somewhere that isn't there now
+(such as a drive that isn't plugged in).
+
+`-dry-run` only shows what would be added, updated, read (the cue sheets) and
+removed, and nothing is changed.
+
+```sh
+turnip sync -remove -dry-run
+```
+
+The database is `db.turnip` in the current directory, unless `--db` is used.
+
+```sh
+turnip init
+turnip sync ~/Downloads/mixes
+```
+
+### Queries
+
+Everything is listed with a query, which is SQL. It's run on the database as
+it's written (by [vsql](https://github.com/elliotchance/vsql)), so anything that
+is a `SELECT` there works: `WHERE`, `ORDER BY`, `GROUP BY`, functions, joins and
+so on.
+
+```sh
+turnip mixes "SELECT mix_artist, mix_title, mix_duration FROM mixes WHERE mix_artist LIKE '%Above%' ORDER BY mix_duration DESC"
+```
+
+```text
+MIX_ARTIST      MIX_TITLE          MIX_DURATION
+Above & Beyond  Group Therapy 699          2:01
+Above & Beyond  Group Therapy 697          2:00
+```
+
+There is a type of thing for each table that is listed, and each has a command
+with its name:
+
+| Type         | Command             | A row is                                    |
+| ------------ | ------------------- | ------------------------------------------- |
+| `genres`     | `turnip genres`     | A genre of the mixes                        |
+| `groupings`  | `turnip groupings`  | A grouping of the mixes, such as a radio show |
+| `artists`    | `turnip artists`    | An artist of a mix or of a track            |
+| `labels`     | `turnip labels`     | A label of the tracks                       |
+| `mixes`      | `turnip mixes`      | A mix, which is an audio file               |
+| `tracklists` | `turnip tracklists` | A track in the tracklist of a mix           |
+| `tracks`     | `turnip tracks`     | A track, which can be in several mixes      |
+
+```sh
+turnip <type> [--db path] [query]
+```
+
+Every field starts with what it is of, so that no two types have a field of the
+same name and a query that joins them (or a subquery of another type) can't mix
+them up: `mix_title` is the title of a mix and `track_title` the title of a
+track, `artist_name` is the name of an artist, and so on. A row of a tracklist
+has its own fields (such as `tracklist_duration`), and the fields of its track
+and its mix are named as they are in those types (such as `track_title` and
+`mix_title`).
+
+| Type         | Its fields start with |
+| ------------ | --------------------- |
+| `genres`     | `genre_`              |
+| `groupings`  | `grouping_`           |
+| `artists`    | `artist_`             |
+| `labels`     | `label_`              |
+| `mixes`      | `mix_`                |
+| `tracklists` | `tracklist_`          |
+| `tracks`     | `track_`              |
+
+The arguments that set fields (such as `-set-title`) don't have it, as they are
+only of one type. The variables of a file name do (such as `${mix_title}`), as
+they are the fields of the view of the mixes.
+
+- Without a query (or with an empty one), the command lists all of them with
+  the usual fields of the type, in its usual order.
+- A query that starts with `SELECT` (or `WITH`) is run as it is.
+- Anything else is what follows the `FROM` of the usual fields, so that they
+  don't have to be typed. It starts with `WHERE` or `ORDER BY` (both are
+  optional), and it has the usual order of the type unless it has its own
+  `ORDER BY`:
+
+```sh
+turnip mixes "WHERE mix_date >= '2026' AND mix_genre LIKE '%Progressive%'"
+turnip tracks "WHERE track_tracklist_count > 1 ORDER BY track_tracklist_count DESC"
+turnip mixes "ORDER BY mix_date DESC"
+```
+
+Only a query that reads is run, so nothing can be changed with one. The type of
+the command is what decides how the values are shown: a duration is seconds in
+the database and `H:MM` when it's listed, a size is bytes and is listed as `MB`
+or `GB`, and what is loved is a ♥. A column that isn't a field of the type (such
+as `COUNT(*)`) is shown as it is.
+
+Some things to know:
+
+- This is SQL, so text is in single quotes, and `=` and `LIKE` match the case.
+  Use `LOWER(mix_artist) LIKE '%above%'` to ignore it.
+- Nothing is `NULL`. What a mix doesn't have is empty text (or `0` for a
+  number, or false), so the mixes without a genre are `WHERE mix_genre = ''`.
+- The date of a mix is `mix_date`, and where a track of a tracklist
+  starts is `tracklist_start_time`.
+- `GROUPING` is a word of SQL, but no field is named only that (the grouping of
+  a mix is `mix_grouping`). The `grouping` column of the tables of the database
+  is, so turnip puts it in quotes for the database (`"GROUPING"`) and a query
+  has it as any other name. Only another tool that opens the database (such as
+  the vsql ones) needs the quotes.
+- A date is text (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`), which compares in order:
+  `mix_date >= '2026'` is from 1 Jan 2026, and
+  `mix_date LIKE '2010-05%'` is May 2010.
+
+### turnip fields
+
+```sh
+turnip fields [--db path] [type]
+turnip <type> -help
+```
+
+Shows the fields of a type that a query can use (in the order of their names),
+and the query that the command of the type runs without one. Without a type it
+shows them for every type. The help of the command of a type (such as
+`turnip mixes -help`) has the same after its usage, and the
+[app](#turnip-app) shows them for each tab.
+
+```text
+The fields of mixes:
+
+FIELD               TYPE       SET                ID3   DESCRIPTION
+mix_album           text       -set-album         TALB  The album.
+mix_album_artist    text       -set-album-artist  TPE2  The album artist.
+mix_artist          name       -set-artist        TPE1  The artist.
+mix_bit_rate        number                              The bits per second.
+mix_comment         textbox    -set-comment       COMM  The comment.
+mix_cover           cover      -set-cover         APIC  Its cover art, as the ID of its cover in the covers table, which is a small copy of it. The app shows the image. It is set to an image (a JPEG or a PNG) from a file or an address, such as -set-cover=~/art.jpg, which is written to the file, and an empty value removes it.
+mix_loved           heart      -set-loved               If it is loved. This only exists in the database. In the app it is a heart that sets it.
+mix_audio_modified_time timestamp                        When the audio file was last changed, in seconds since 1970, which is shown as a local date and time.
+...
+
+Without a query it is:
+
+  SELECT mix_loved, mix_id, mix_grouping, mix_track_number, mix_artist, mix_title, mix_date, mix_genre, mix_duration, mix_track_count, mix_listened_time
+  FROM mixes
+  ORDER BY mix_grouping = '', mix_grouping, mix_date, mix_track_number, mix_title
+```
+
+`SET` is the argument that sets the field (see
+[Setting fields](#setting-fields)), which is empty for a field that can't be
+set. `ID3` is the frame of the ID3v2 tag of the audio file that the field is
+read from and written to, which only some fields of a mix have. An M4A file has
+the same fields as items of its MP4 tag instead (see [MP4 files](#mp4-files)).
+
+`TYPE` is how the field is shown and what it can be, which is not the type of
+its column:
+
+| Type             | What it is                                                        |
+| ---------------- | ----------------------------------------------------------------- |
+| `text`           | Text of one line                                                  |
+| `textbox`        | Text that can be several lines, which are one line where it's listed |
+| `name`           | Text that says so when there is none, such as a track that isn't known |
+| `version`        | The version of a track, such as the remix                         |
+| `number`         | A number                                                          |
+| `date`           | `YYYY`, `YYYY-MM` or `YYYY-MM-DD`                                 |
+| `timestamp`      | Seconds since 1970, which are shown as a local date and time      |
+| `duration`       | Seconds, which are shown as `H:MM`                                |
+| `short_duration` | Seconds, which are shown as `M:SS`                                |
+| `size`           | Bytes, which are shown as `MB` or `GB`                            |
+| `heart`          | True or false, which is a heart                                   |
+| `tick`           | True or false, which is a tick                                    |
+| `cover`          | The ID of a cover, which the app shows as its image               |
+| `id`             | An ID, which the app doesn't show                                 |
+| `mix`            | The ID of the mix of a row of a tracklist, which the app doesn't show |
+| `labels`         | Labels with ` / ` between them, which the app shows as links      |
+| `urls`           | Addresses with one on each line, which the app shows as links     |
+
+All of this is the `fields` table of the database (see [Database](#database)),
+which is where the commands and the app have it from. Before there is a
+database, they are the fields that a new one would have.
+
+The fields of a type are the columns of its table, so the same query works with
+the vsql tools. What would need another table is kept in the table itself (such
+as `artist_mix_count` of an artist, or `track_artist` of a track in
+`tracklists`), so that a query doesn't need a join.
+
+### turnip mixes
+
+```sh
+turnip mixes [--db path] [query] [-set-FIELD=value...]
+```
+
+Lists the mixes, one per line. Each line describes the mix rather than the file
+that it's in:
+
+```text
+   MIX_ID    MIX_GROUPING  MIX_TRACK_NUMBER  MIX_ARTIST    MIX_TITLE                MIX_DATE  MIX_GENRE            MIX_DURATION  MIX_TRACK_COUNT  MIX_LISTENED_TIME
+   1cc2c983  Colorcast                  291  Sound Quelle  Colorcast 291            2026              Melodic Progressive          0:56                   2026-10-27
+♥  1eed0da5  Colorcast                  292  Jack Willard  Colorcast 292            2026              Melodic Progressive          1:04
+   1d669315                               1  Sophie Sugar  2010-05-07 Symphony #10  2010-05-07        Mixes/Symphony               1:00               13
+```
+
+A sync gives a mix its date (`mix_date`) in order:
+
+1. The date of the file, if it's a day (YYYY-MM-DD).
+2. A day in the title, such as `2026-10-15` of `Colorcast 291 2026-10-15` (it
+   can also be `2026.10.15` or `2026/10/15`). If it has more than one, it's the
+   one furthest right.
+3. A day in where the file is, such as `2026-10-15` of
+   `~/Mixes/2026-10-15 Colorcast 291.mp3`, which is also the one furthest
+   right.
+4. The date of the file, which can be only a year or a month.
+
+`mix_id` is a short random ID that turnip gives to each mix when it's first added.
+It never changes (also when the file is synced again), so it can be used to
+refer to the mix later, such as `turnip mixes "WHERE mix_id = '1cc2c983'"`.
+`mix_name` is the name of the mix, such as `Colorcast 291: Guest Mix`, which is
+usually its source, its episode and any subtitle. It only exists in the
+database: a sync gives a mix without one its title without the date that it
+takes from the title (see above), wherever it is (such as `Colorcast 291` of
+`Colorcast 291 2026-10-15`, `Symphony #10` of `2010-05-07 Symphony #10`, or
+`Live - Amsterdam` of `Live - 2016-09-24 - Amsterdam`), and keeps it after that. A
+tracklist from 1001Tracklists sets it too (see `${import_name}`).
+`mix_display_name` is what the mix is shown as: its name, or else its title, or
+else where its file is.
+
+The first hex digit of every ID says what it is the ID of, so an ID on its own
+says where to look for it:
+
+| First digit | ID of                                                                      |
+| ----------- | -------------------------------------------------------------------------- |
+| `1`         | A mix                                                                      |
+| `2`         | A track of a tracklist (the mix's ID with a `2`, and `-` and the position) |
+| `3`         | A track                                                                    |
+| `4`         | A cover                                                                    |
+| `5`         | A view (a tab of the app)                                                  |
+
+The usual order is by grouping, date, track number and then title. The mixes
+without a grouping are last. `mix_track_count` is how many tracks the mix has
+from its cue sheet, and it's `0` for a mix without one. `mix_listened_time` is
+the date the mix was last listened to (in local time, empty if it never was),
+`mix_listened_count` is
+how many times, and `mix_listened` is if it ever was (`WHERE NOT mix_listened`
+is what is still to be listened to), which is listed as a ✓.
+
+`mix_track_number` and `mix_disc_number` are the numbers of the track and the
+disc from the tags of the file, and `mix_track_total` and `mix_disc_total` are
+how many of them the tags say there are (the `12` of `5/12`).
+`mix_track_count` is something else: how many tracks are in the tracklist of
+the mix.
+
+`mix_cover_format`, `mix_cover_size`, `mix_cover_width` and `mix_cover_height`
+are of the cover art as it is in the file. `mix_cover` is the small copy of
+it that turnip keeps (see [Database](#database)).
+
+Every type has `loved` (such as `mix_loved`), which is if it's loved:
+`WHERE mix_loved` is the mixes that are loved and `WHERE NOT mix_loved` the
+ones that aren't. Love only exists in the database (it's not read
+from or written to the files), and `turnip sync` keeps it. It can be set for any
+type (see [Setting fields](#setting-fields)).
+
+Every type has `added_time` and `modified_time` (such as `mix_added_time` and
+`mix_modified_time`), which are when it was added to the database and when it was
+last changed in it (by a sync, or by setting a field), as the local date and
+time such as `2026-12-06 19:50:32`. They compare in order as text, so
+`WHERE mix_added_time >= '2026-12'` is the mixes that were added since December
+2026. A sync that reads a file again changes its `modified_time`, but a
+track of a tracklist that is the same as it was keeps its own.
+
+Every type also has `url_count` and `urls` (such as `mix_url_count` and
+`mix_urls`), which are the addresses that it has (such as the page of an
+artist, or where a mix is from): how many, and all of them with one on each
+line. A row of a tracklist has the addresses of its track (`track_url_count`
+and `track_urls`). They're calculated from the tables of addresses (see
+[Database](#database)), so `WHERE mix_url_count > 0` is the mixes that have
+any.
+
+#### Removing
+
+`-remove` removes what the query lists from the database, after it lists them.
+It can't be with `-set-`, and nothing is removed if any of it can't be:
+
+- A mix is removed with its tracklist, its listens and its addresses. Its file
+  is not touched, so a sync adds a file that still exists again (with a new ID).
+- A track of a tracklist is removed from the tracklist of its mix, which is
+  written to its cue sheet as setting the tracklist does (so that a sync
+  doesn't add it again). The tracks after it are numbered again, and stay loved
+  as they were.
+- A track (with its labels), an artist, a label, a grouping or a genre is removed with its
+  addresses, but only if no mix or track has it, as a sync would add it again.
+  To take a name off of the mixes that have it, set them to another one first.
+
+```sh
+turnip mixes "WHERE mix_path LIKE '/Volumes/Old/%'" -remove
+turnip artists "WHERE artist_mix_count = 0 AND artist_track_count = 0" -remove
+```
+
+#### Setting fields
+
+An argument of `-set-FIELD=VALUE` sets a field of every mix that the query lists
+(or of all of them, without a query), and then lists them as they are after it:
+
+```sh
+turnip mixes "WHERE mix_artist LIKE '%Above%' AND mix_title LIKE '%69%'" -set-loved=true
+```
+
+```text
+   MIX_ID    MIX_GROUPING  MIX_TRACK_NUMBER  MIX_ARTIST      MIX_TITLE          MIX_DATE  MIX_GENRE  MIX_DURATION  MIX_TRACK_COUNT  MIX_LISTENED_TIME
+♥  1f33ebba                             697  Above & Beyond  Group Therapy 697  2026              Trance             2:00
+♥  1f7a601a                             698  Above & Beyond  Group Therapy 698  2026              Trance             2:00
+♥  1c04acda                             699  Above & Beyond  Group Therapy 699  2026              Trance             2:01
+
+3 mixes changed
+```
+
+A query that is a `SELECT` has to select the `mix_id` of the mixes, as that is
+what says which ones to set.
+
+As each mix has its file written, how far it is is printed to stderr as a bar,
+with how many are done and how long the rest will take (and how long it took at
+the end):
+
+```text
+Updating [██████░░░░░░░░░░░░░░░░░░] 3/15 20% 0:12 left
+```
+
+In a terminal it's one line that changes, and otherwise it's a line for each.
+The app runs the same command and reads these lines to show its own progress.
+
+Several fields can be set at once, and a value that is empty removes the field.
+A field is set by its name in a query without what it starts with (`-set-title`
+sets `mix_title`), and `turnip mixes -help` says which can be set. A dash is the
+same as an underscore:
+
+| Field           | Value                                 | Where it's set | ID3v2 frame                                    |
+| --------------- | ------------------------------------- | -------------- | ---------------------------------------------- |
+| `loved`         | `true` or `false` (or `yes` and `no`) | The database   |                                                |
+| `listened`      | `true` (or `yes`), which adds a listen | The database  |                                                |
+| `name`          | Text, such as `Colorcast 291: Guest Mix` | The database |                                              |
+| `episode`       | Text, such as `291`                   | The database   |                                                |
+| `location`      | Text, such as `Ziggo Dome Amsterdam, Netherlands` | The database |                                    |
+| `grouping`      | Text                                  | The audio file | `GRP1`, or `TIT1` if the file only has that    |
+| `track_number`  | A number, or `5/12` with its total    | The audio file | The number of `TRCK`                           |
+| `track_total`   | A number                              | The audio file | The total of `TRCK`                            |
+| `disc_number`   | A number, or `1/2` with its total     | The audio file | The number of `TPOS`                           |
+| `disc_total`    | A number                              | The audio file | The total of `TPOS`                            |
+| `artist`        | Text                                  | The audio file | `TPE1`                                         |
+| `album_artist`  | Text                                  | The audio file | `TPE2`                                         |
+| `title`         | Text                                  | The audio file | `TIT2`                                         |
+| `album`         | Text                                  | The audio file | `TALB`                                         |
+| `date`  | `YYYY`, `YYYY-MM` or `YYYY-MM-DD`     | The audio file | `TDRC` in ID3v2.4, `TYER` and `TDAT` in ID3v2.3 |
+| `genre`         | Text                                  | The audio file | `TCON`                                         |
+| `comment`       | Text                                  | The audio file | The `COMM` that has no description             |
+| `composer`      | Text                                  | The audio file | `TCOM`                                         |
+| `cover`         | An image file or an `http(s)` address | The audio file | `APIC` (the only one, as the front cover)      |
+| `tracklist`     | A tracklist (below)                   | The cue sheet  |                                                |
+| `urls`          | Addresses, one per line               | The database, and the cue sheet | `REM URL` in the cue sheet      |
+
+`cover` is set to a JPEG or a PNG, from a file (which can start with `~`) or
+an address that is downloaded, such as
+`-set-cover=https://example.com/art.jpg`. It's written into the file as it is,
+as its only picture, and an empty value removes it. It's read once, however
+many mixes are set.
+
+`loved`, `name`, `episode` and `location` only exist in the database, so setting them
+doesn't change the audio files. `episode` is the episode of the mix in its
+grouping (such as the radio show), which can be any text, such as `291` or
+`1000a`. `location` is where it was played, which is any text. `listened` adds a listen of the mix at the time that it's set, which is
+a row of the `listened` table: a mix that has any is `listened`, and how many it
+has is its `listened_count`. A listen can't be removed, so it can't be set to
+`false`.
+
+The other types are set in the same way, with the command of the type. The
+query has to select what says which rows to set, which is the name of a genre,
+grouping, artist or label (such as `artist_name`) and the ID of a track
+(`track_id`) or a row of a tracklist (`tracklist_id`):
+
+```sh
+turnip artists "WHERE artist_name = 'Above & Beyond'" -set-loved=true
+turnip groupings "WHERE grouping_name = 'ASOT'" -set-name='A State of Trance' -set-notes='Weekly'
+turnip genres "WHERE genre_name LIKE '%Trance%'" -set-loved=false
+```
+
+| Type                                   | Field    | Where it's set                              |
+| -------------------------------------- | -------- | ------------------------------------------- |
+| All of them                            | `loved`  | The database                                |
+| `tracks`                               | `urls`   | The database, and the cue sheets of its mixes |
+| `groupings`, `genres`, `artists`, `labels` | `urls` | The database                              |
+| `groupings`, `artists`, `labels`       | `notes`  | The database                                |
+| `groupings`, `genres`, `artists`       | `name`   | The audio files of its mixes, and its row   |
+| `labels`                               | `name`   | The cue sheets of its tracks, and its row   |
+| `tracks`                               | `labels` | The cue sheets of its mixes, and the database |
+
+`urls` and `labels` are one per line, and each one then has those and no
+others: an empty line (and one that is there already) is left out, so an empty
+value removes them all. What it had already stays as it was, such as the notes of
+an address. A label is without its case, and a new one is added to the labels. A
+label that a track no longer has stays a label.
+
+What a cue sheet has is written to it, as a tag is written to the audio file:
+the labels of a track and the addresses of a mix and of a track. Whatever
+changes them writes every cue sheet that has them: setting them, setting a
+tracklist (which can give its tracks other labels), and giving a label another
+name. Each cue sheet is written with its tracklist as it is (see
+[Tracklist](#tracklist)), and then read back, and one that would be the same
+isn't written. A mix without a cue sheet only has its addresses in the
+database, and so do the addresses of the other types:
+
+```sh
+turnip tracks "WHERE track_id = '3a1b2c3d'" -set-labels=$'Armada\nArmind'
+turnip artists "WHERE artist_name = 'Aly & Fila'" -set-urls='https://alyandfila.com'
+```
+
+A name is from the audio files, so setting it is setting that field of the
+mixes that have it: `grouping` for a grouping, `genre` for a genre, and for an
+artist `artist` and `album_artist`, each where the mix has
+the name (without its case). Only that field is written to those files, as
+`turnip mixes -set-…` does, and then they are synced. An empty name removes it
+from the mixes.
+
+The row of the name becomes the row of the new name, so what only the database
+has of it stays with it (if it's loved, its notes and its addresses). There are
+times that it can't, and then the mixes have the new name and the row stays as
+it is, without them:
+
+- When there is a row for the new name already. The mixes are then of that one,
+  which is how two are made one.
+- When the name is removed, as the mixes then have none.
+- For the one without a name (which is blank), which gives a name to the mixes
+  that have none.
+- For an artist that tracks have, as those are from the cue sheets, which are
+  not written.
+
+The other fields of a track and of a row of a tracklist are from the cue
+sheets, so they can't be set.
+
+The others are from the audio file, and the database only ever has what the
+file has. So they are written to the tag of the file first, and then the file is
+synced to read them back:
+
+```sh
+turnip mixes "WHERE mix_id = '1f7a601a'" -set-title="Group Therapy 698 !" -set-composer=Anjunabeats
+```
+
+```text
+[1/1] updated /Users/me/mixes/Above & Beyond - Group Therapy 698.mp3
+   ID        GROUPING  TRACK_NUMBER  ARTIST          TITLE                DATE  GENRE   DURATION  TRACK_COUNT  LISTENED_TIME
+♥  1f7a601a                     698  Above & Beyond  Group Therapy 698 !  2026          Trance      2:00
+
+1 mix changed
+```
+
+Only the frames of those fields are changed in the ID3v2 tag: the audio, the
+cover art and every other frame are kept as they are, and so is what only the
+database has (the ID, if it's loved, the listens and the tracklist). All of the
+fields of a file are written at once. When the tag has room for them only the tag is
+written, and otherwise the whole file is written again with a larger tag.
+
+#### MP4 files
+
+The tags of an M4A file (or `.m4b`, `.mp4`) are written in the same way, as the
+items of its MP4 tag (`moov/udta/meta/ilst`):
+
+| Field          | Item   |
+|----------------|--------|
+| `title`        | `©nam` |
+| `artist`       | `©ART` |
+| `album_artist` | `aART` |
+| `album`        | `©alb` |
+| `genre`        | `©gen` (and `gnre`, a genre by number, is removed) |
+| `composer`     | `©wrt` |
+| `comment`      | `©cmt` |
+| `grouping`     | `©grp` |
+| `date`         | `©day` |
+| `track_number`, `track_total` | `trkn` |
+| `disc_number`, `disc_total`   | `disk` |
+| `cover`        | `covr` |
+
+Only those items are changed: the audio and every other item are kept as they
+are. The audio is after the tag in most M4A files, and the tag says where it
+is, so the tag is written in place when it fits in the padding that the file
+has (programs such as iTunes leave some), and otherwise the whole file is
+written again with the audio moved (and where it is in the tag with it), with
+padding for the next time. A file whose tag is after its audio always has the
+tag written in place. Fragmented MP4 files can't be written.
+
+The cover art of an M4A file is its `covr`, which turnip reads itself (not with
+`ffmpeg`, which can find another picture first, such as an image of its
+chapters).
+
+The mixes are set one at a time, and each is all of it or none of it:
+
+1. Every field and value is checked before anything is changed, so a field that
+   can't be set or a mix that isn't there changes nothing.
+2. The file of the mix is written, which is not at all if any of its tags can't
+   be.
+3. The database is changed in one transaction: the file is read back, and what
+   only the database has (`loved` and a listen) is set with it.
+
+If the file of a mix can't be written or read back, that mix is not changed in
+the database (also not what only the database has of it), and it stops there:
+the mixes after it are not changed, in their files or in the database. The mixes
+before it stay changed, and the error says which file it was and how many were
+changed. The same is so when a name of another type is set (below): the mixes
+before the file have the new name, and its row is not renamed, as there are
+still mixes of it.
+
+Some things to know about the fields:
+
+- The number and the total of the track are one frame (`5/12`), and so are the
+  ones of the disc. Setting one of them keeps the other, and a total can't be
+  set (or left) without its number. `-set-track-total` is the same as
+  `-set-track_total`.
+- A date in an ID3v2.3 tag is a year or a day, so `YYYY-MM` is refused for those
+  files. Setting the date also removes a time of day (`TIME`) from the tag.
+- A file can have other comments that have a description, which are for the
+  programs that wrote them. They are kept.
+- With several mixes, each file is written in turn. If one can't be written, the
+  ones before it have been and the rest have not.
+
+The fields can only be written to a file that starts with an ID3v2.3 or ID3v2.4
+tag, which is most MP3 files. Other files, and the rare tags with an extended
+header, a footer or unsynchronisation, are refused and not changed.
+
+What can't be set is the ID, path and duration of a mix, and its cover art. Its listens can only be added to.
+
+##### Tracklist
+
+The `tracklist` of a mix is its tracks as text, one per line:
+
+```text
+[HH:MM:SS] #. Artist - Title (Version) [Label] {Comment}
+```
+
+```text
+[00:00:00] 1. Symphony - Intro
+[00:12:00] 2. Yenn - Monzen (Stoneface & Terminal Remix) [Armind] {Tune of the Week}
+3. Joel Gershom - Purple Sunset (Dallaz Project Remix)
+[00:09:45] 4. Iva Vanevski & Saturn 6 - Dream of You
+```
+
+- The time is where the track starts. A track whose time isn't known has none,
+  and its time is estimated (see below).
+- The number is only to read it. The tracks are numbered from 1 in their order
+  whatever the numbers are, and it can be left out.
+- ` - ` is between the artist and the title, so a `-` can be anywhere else. A
+  ` - ` in a name is written ` \- `.
+- The title can have parentheses, but only the last ones at its end are the
+  version. The version, the label and the comment are each left out without
+  one. The version comes first, and the label and the comment can be in either
+  order after it, but they are always written with the label first.
+- A `\` makes the character after it only that character, such as a title that
+  ends in `\)` that isn't a version, and `\\` is a `\`.
+- An artist or a title that isn't known is `ID`.
+
+Setting it replaces the tracks of the mix by writing its cue sheet, which is
+then read back (as setting a tag writes the file). A mix without a cue sheet
+gets one next to its file, with the same name. It starts with when turnip wrote
+it, and then what it has of the mix: its `REM GENRE`, `REM DATE`, a `REM URL`
+for each address, `PERFORMER` (the artist) and `TITLE`, from the tags of the
+mix. These replace the ones it had, and one that the mix doesn't have is left
+out. The rest of what a cue sheet has before its tracks (such as its `FILE`) is
+kept:
+
+```text
+REM Generated by https://github.com/elliotchance/turnip
+REM Generated on 2026-12-06T22:55:18.433Z
+REM GENRE "Trance"
+REM DATE "2010-05-07"
+REM URL "https://www.1001tracklists.com/tracklist/1x2y3z/"
+PERFORMER "Sophie Sugar"
+TITLE "2010-05-07 Symphony #10"
+FILE "2010-05-07 Sophie Sugar - Symphony #10.mp3" MP3
+  TRACK 02 AUDIO
+    TITLE "Monzen (Stoneface & Terminal Remix) [Armind] {Tune of the Week}"
+    REM LABEL "Armind"
+    REM COMMENT "Tune of the Week"
+    REM URL "https://www.beatport.com/track/monzen/123456"
+    PERFORMER "Yenn"
+    INDEX 01 00:12:00
+  TRACK 03 AUDIO
+    TITLE "Purple Sunset (Dallaz Project Remix)"
+    PERFORMER "Joel Gershom"
+    REM ESTIMATED
+    INDEX 01 05:55:00
+```
+
+The `TITLE` of a track is written as in the text, and its comment is also
+`REM COMMENT`, which is read when the title doesn't have it. A track can have
+several labels, which are written in the title with ` / ` between them, such as
+`[DRUMCODE / ARMADA]` (as 1001Tracklists shows them), and as a `REM LABEL` for
+each, which are read when the title doesn't have them. A line of a tracklist
+without a label has the labels of its track. The addresses of the mix (before
+its tracks) and of each track are a `REM URL` each. Every track has an `INDEX`,
+where a time that is estimated has `REM ESTIMATED`. A cue sheet of several audio
+files can't be set.
+
+A line of a cue sheet can't have several lines, so a value that has them (such
+as a comment) is a `REM` for each line, which are read back together:
+
+```text
+    REM COMMENT "First line"
+    REM COMMENT "Second line"
+```
+
+Where there can only be one (a `TITLE` or a `PERFORMER`), its lines are one,
+with a space between them.
+
+Setting the `artist`, `title`, `date` or `genre` of a mix with a cue
+sheet writes the cue sheet too (as setting its addresses does), which is also
+what renaming an artist, a grouping or a genre does. The tags are what the mix
+has, so these are never read from a cue sheet.
+
+When a cue sheet that turnip wrote (it starts with `REM Generated by
+https://github.com/elliotchance/turnip`) is read, it's all that the mix and its
+tracks have: their labels (see [turnip labels](#turnip-labels)) and their
+addresses are the ones it has, which are none where it has none. Any other cue
+sheet leaves them as the database has them, unless it has another number of
+tracks than the tracklist had: then it's a new tracklist, and they are the ones
+it has. Reading a cue sheet doesn't write the others that have the same tracks,
+so when two that turnip wrote don't agree (such as one changed by hand), the
+last that is read is what the tracks have.
+
+Labels are read as the settings say (see [turnip settings](#turnip-settings)):
+a label that is ignored is never a label of a track, and one that is a comment
+(such as `[#12]`) is the comment of the track instead, which the cue sheet is
+written with (`{#12}` in the title, and `REM COMMENT`) when it's read. A label
+that is ignored stays in the cue sheet until it's written again.
+
+A time that isn't known is estimated as MixNerd does: evenly between the times
+around it (from 0 before the first, and up to the end of the mix after the
+last). Its row of the tracklists has `estimated`, and the text leaves its time
+out, so it's estimated again when it's set.
+
+Setting fields never moves a file. With `-organize` (or `--organize`) the file of
+each mix is moved after it is set, to where it goes in the root directory, the
+same as [turnip organize](#turnip-organize) does:
+
+```sh
+turnip mixes "WHERE mix_id = '1f7a601a'" -set-artist='Above & Beyond' -organize
+```
+
+```text
+[1/1] updated ~/Downloads/mixes/gt698.mp3
+moved ~/Downloads/mixes/gt698.mp3
+    -> /Volumes/Music/Mixes/2026/Above & Beyond - Group Therapy 698.mp3
+```
+
+It fails before anything is changed if the root directory isn't set. If a file
+can't be moved (such as when a file is already where it would go), it stops
+there: that mix stays changed where it was, the ones before it were changed and
+moved, and the ones after it were not changed. The same flag moves the files of
+the mixes when a name of another type is set (below), such as a grouping, an
+artist or a genre. `-organize` can be anywhere in the command, as
+`-set-` can.
+
+### turnip tracklists
+
+```sh
+turnip tracklists [--db path] [query]
+```
+
+Lists the tracks of the tracklists (the cue sheets) of the mixes, one per line.
+They are in the order of their mixes and then as they are played:
+
+```text
+TRACKLIST_ID  TRACK_ARTIST  TRACK_TITLE    TRACK_VERSION               TRACKLIST_DURATION  TRACKLIST_NOTES
+2421cbc5-1    Symphony      Intro                                                    0:12
+2421cbc5-2    Yenn          Monzen         Stoneface & Terminal Remix                5:43
+2421cbc5-3    Joel Gershom  Purple Sunset  Dallaz Project Remix                      3:50  Track Of The Month
+```
+
+`tracklist_id` is the ID of the mix and the number of the track in it. The
+tracks of a mix are always numbered from 1 (`tracklist_track_number`), whatever
+their numbers are in the cue sheet. `tracklist_start_time` is where the track
+starts in the mix, and `tracklist_duration` is up to the start of the next
+track (or the end of the mix for the last track). Both are seconds in a query,
+and they are listed as `M:SS`. `tracklist_notes` is the comment of the track
+(see [Tracklist](#tracklist)). A label is of the track rather than of the row
+(see [turnip labels](#turnip-labels)), so it's the `track_labels` of the track
+in `turnip tracks`. `tracklist_estimated` is if `tracklist_start_time` is an
+estimate.
+
+A row also has the fields of its track (`track_id`, `track_artist`,
+`track_title`, `track_version`, `track_url_count` and `track_urls`) and some of
+its mix (`mix_id`, `mix_name`, `mix_display_name`, `mix_title`, `mix_artist`, `mix_grouping`,
+`mix_date`, `mix_genre`, `mix_cover` and `mix_path`), which are
+named as they are in `turnip tracks` and `turnip mixes`. In the app, the first
+column is `mix_display_name`, which lists the tracklist of the mix and links to the
+mix:
+
+```sh
+turnip tracklists "WHERE mix_id = '1421cbc5'"
+turnip tracklists "WHERE track_artist LIKE '%Aly%' AND tracklist_duration > 420"
+turnip tracklists "SELECT mix_title, tracklist_track_number FROM tracklists WHERE track_id = '3c6d86e6'"
+```
+
+### turnip tracks
+
+```sh
+turnip tracks [--db path] [query]
+```
+
+Lists the tracks, one per line. A track is an artist, a title and a version from
+the cue sheets, so the same track in several mixes is listed once. They are in
+the order of their artists and then their titles:
+
+```text
+TRACK_ID  TRACK_ARTIST     TRACK_TITLE   TRACK_VERSION          TRACK_MIX_COUNT
+36393786  ID               ID            ID Remix                             1
+3e82c1e7  7 Baltic & Ledo  Taurus        Frank Dueffel Remix                  1
+3c6d86e6  Sophie Sugar     All For You                                        2
+3b9f0a11  Sophie Sugar     All For You   Matt Skyer Remix                     2
+```
+
+`track_id` is a short ID that never changes for the track, so it can be used to
+refer to it later. `track_tracklist_count` is how many tracklists (of mixes)
+have the track.
+
+The title of a track in a cue sheet is split up:
+
+- `track_version` is the parentheses at the end of the title, so
+  `Taurus (Frank Dueffel Remix)` is the title `Taurus` and the version
+  `Frank Dueffel Remix`. Cue sheets write versions in many ways, so also:
+  - Versions after each other are one: `Vampire (Eximinds Remix) (Intro Edit)`
+    is the version `Eximinds Remix (Intro Edit)`. Not for a mashup (a title with
+    `vs.`), where only the last is the version of all of it.
+  - What isn't a version after one is the comment, such as
+    `Treasure (Kyau & Albert Remix) (Taken from Anjunabeats vol. 12)`.
+  - Who is featured stays in the title: `Dreams (feat. Lanie Gardner)` has no
+    version.
+  - A version can be in square brackets, such as `Shush [Alex O'Rion Deep Dub Mix]`,
+    when it ends with a word of a version (such as `Remix`, `Mix`, `Edit`,
+    `Dub` or `Bootleg`). Not one in capitals (which is a label, such as
+    `[REPRISE]`) or a guest mix (`Intro [Fatum Guest Mix]`).
+  - Parentheses that aren't closed are a version when it ends with a word of a
+    version, such as `Scorchio (Rolo Green & Jay Stephens Remix`.
+  - So is what is after the last ` - `, such as
+    `Sunrise (Tritonia 358) - Deniz Koyu Remix`.
+- Anything in square brackets, such as `[Tune of the Week]`, is about the track
+  in that mix. It's taken out of the title (and the artist) and kept as the
+  notes of the track in the tracklist of the mix.
+- `ID` is what something that isn't known is written as. An artist or a title
+  of `ID` is empty: it's shown as *ID* (in italics where that's possible), and
+  `WHERE track_artist = ''` lists them. The same goes for a mix that has no
+  artist.
+- A version that starts with `ID`, such as `ID Remix`, is a version that isn't
+  known. It's kept as it's written (with the *ID* in italics), because a track
+  that has no version is not the same track as one with a version that isn't
+  known.
+
+```sh
+turnip tracks "WHERE track_tracklist_count > 1"
+turnip tracks "WHERE track_artist LIKE '%Aly%' AND track_version LIKE '%Dub%'"
+turnip tracks "WHERE track_artist = ''"
+```
+
+### turnip artists
+
+```sh
+turnip artists [--db path] [query]
+```
+
+Lists the artists, one per line, in the order of their names:
+
+```
+ARTIST_NAME     ARTIST_MIX_COUNT  ARTIST_TRACK_COUNT  ARTIST_NOTES
+Above & Beyond                 7                   0
+Sophie Sugar                  13                   9
+Yenn                           0                   1
+```
+
+An artist is the artist or the album artist of a mix, or the artist of a track.
+`artist_mix_count` is how many mixes have the artist (as either) and
+`artist_track_count` is how many tracks (as `turnip tracks` lists them) do.
+`artist_notes` only exists in the database.
+
+```sh
+turnip artists "WHERE artist_mix_count > 0 ORDER BY artist_mix_count DESC"
+turnip artists "WHERE artist_name LIKE '%Fila%' OR artist_track_count >= 3"
+```
+
+### turnip labels
+
+```sh
+turnip labels [--db path] [query]
+```
+
+Lists the labels of the tracks, one per line, in the order of their names. A
+mix doesn't have a label: a label is of a track, which has a set of them.
+Each label in the `[Label]` of its line of a tracklist is added to the set
+(several are written with ` / ` between them, such as `[DRUMCODE / ARMADA]`),
+once whatever its case, and a sync never removes one. So the same track in
+several tracklists has the labels of all of them. They are the `track_labels`
+of a track in `turnip tracks`, such as `ARMADA / DRUMCODE`:
+
+```
+LABEL_NAME   LABEL_TRACK_COUNT  LABEL_NOTES
+ARMADA                      52
+COLORIZE                     4
+```
+
+`label_track_count` is how many tracks have the label. `label_notes` only
+exists in the database. A label that tracks have can't be removed with
+`-remove`, but `-remove -force` takes it away from them first, in their cue
+sheets (and the titles of their tracks) too. Giving a label that tracks have another name gives it
+to those tracks, in each of their cue sheets (an empty name takes it away from
+them). When the new name is a label already, the tracks have that one, and the
+row of the old name stays without them.
+
+### turnip groupings
+
+```sh
+turnip groupings [--db path] [query]
+```
+
+Lists the groupings, one per line, in the order of their names:
+
+```
+GROUPING_NAME  GROUPING_EARLIEST_DATE  GROUPING_LATEST_DATE  GROUPING_MIX_COUNT  GROUPING_LISTENED_COUNT  GROUPING_TRACK_COUNT  GROUPING_SIZE  GROUPING_NOTES
+               2010-05-07              2026                                  43                        0                   156         7.4 GB
+Colorcast      2026                    2026                                   4                        4                     0       556.6 MB
+```
+
+The one with no name (which is blank) is the mixes that don't have a grouping,
+which is the grouping with an empty name (`WHERE grouping_name = ''`). `grouping_earliest_date` and
+`grouping_latest_date` are the first and last dates of the mixes.
+`grouping_mix_count` is how many mixes have the grouping,
+`grouping_listened_count` is how many of those have been listened to (a mix
+that has been listened to several times is counted once), `grouping_size` is
+the size of their files and `grouping_track_count` is how many tracks are in
+the tracklists of those mixes (a track that is in several of them is counted
+once). `grouping_notes` only exists in the database.
+
+```sh
+turnip groupings "WHERE grouping_mix_count >= 4"
+turnip groupings "WHERE grouping_latest_date >= '2026'"
+```
+
+### turnip genres
+
+```sh
+turnip genres [--db path] [query]
+```
+
+Lists the genres of the mixes, one per line, in the order of their names:
+
+```
+GENRE_NAME           GENRE_MIX_COUNT  GENRE_LISTENED_COUNT  GENRE_SIZE
+Melodic Progressive                4                     4    556.6 MB
+Trance                            22                     0      4.6 GB
+```
+
+`genre_mix_count` is how many mixes have the genre, `genre_listened_count` is
+how many of those have been listened to (a mix that has been listened to
+several times is counted once) and `genre_size` is the size of their files. The mixes that don't
+have a genre are the genre with an empty name, which is blank.
+The case of a genre is ignored, and the first way that it was written is its
+name.
+
+```sh
+turnip genres "WHERE genre_mix_count > 1"
+turnip genres "WHERE genre_name LIKE '%Progressive%'"
+```
+
+### turnip app
+
+```sh
+turnip app [-db path] [-host address] [-port number]
+```
+
+Starts the web app, at <http://127.0.0.1:8080> unless `-host` or `-port` is
+used (each can have one dash or two, as `-port 8081`, `--port 8081` or
+`-port=8081`). Only this computer can reach the default address. Use `-host 0.0.0.0` to
+let other computers on the network reach it.
+
+The app has a tab for each view. A view is a type of thing with a query (see
+[Queries](#queries)), and it shows the rows of the query the same as the command
+of its type does:
+
+| Type         | The same as         |
+| ------------ | ------------------- |
+| Genres       | `turnip genres`     |
+| Groupings    | `turnip groupings`  |
+| Artists      | `turnip artists`    |
+| Labels       | `turnip labels`     |
+| Mixes        | `turnip mixes`      |
+| Tracklists   | `turnip tracklists` |
+| Tracks       | `turnip tracks`     |
+
+A new database has a view of everything for each type, in that order. A view is
+at `/views/<id>`, and `/` goes to the main view, which is Mixes in a new
+database.
+
+Every view has the same layout: the tabs, each with how many rows its query had
+when it was last run (such as "Artists (150)"), the query, and a table of its rows. The query is the
+same as the query of the command of its type (see [Queries](#queries)): empty
+for all of them, a `WHERE`, an `ORDER BY` or both, or a whole `SELECT`. A new
+view has an empty query. It doesn't need any quotes for the shell here. It can have
+several lines, the words of SQL (such as `SELECT` and `FROM`) are in color, and
+Ctrl+Enter or ⌘+Enter runs it. Under the query is a bar with the buttons on the
+left, and on the right how many rows there are, "Fields", which opens a list of
+every field of the type with what it is (the same as
+[`turnip fields`](#turnip-fields)), and "SQL functions", which links to the
+[functions of vsql](https://vsql.readthedocs.io/en/latest/functions-index.html)
+that a query can use.
+
+The tabs are changed in the app:
+
+- "+" after the tabs is a menu of the types. Choosing one adds a view of that
+  type and goes to it. Its query is filled in with the usual fields of the type
+  (with each clause on its own line), ready to be changed. It's named after the type, with a number if there is
+  already a tab with that name (such as "Mixes 2").
+- "Run" shows the rows of the query, and the query becomes the one of the view,
+  so there is nothing to save. A query that doesn't run says why, and the view
+  keeps the query it had. A link in a view shows the rows of its query without
+  changing the view, and "Reset" goes back to the query of the view. The number
+  on a tab is how many rows its query had when it was last run (or after the
+  last sync, which counts every view again), so a tab isn't run until it's
+  opened.
+- "Bulk Edit…" opens the edit page (see [Editing](#editing)) for all of the
+  rows of the query that was run.
+- The current tab has a menu (▾): "Rename…" changes its name, "Set as main tab"
+  makes it the view that `/` goes to, and "Close" removes the view. The first
+  tab becomes the main one if it was, and the only tab can't be closed.
+
+How a column is shown is from its name, so it depends on what the query selects.
+A column is only there when the query selects it, and the columns are in the
+order of the query: the cover, the heart and the tick are columns like any
+other that are only shown in another way.
+
+The columns can be changed without typing the query. Each changes the query (as
+a whole `SELECT`, when it was only a `WHERE` or an `ORDER BY`) and shows it, as
+a link does, so it's kept by "Run":
+
+- In "Fields", each field that the query has is ticked (✓), and the others have
+  a + that adds them as the last column.
+- Each column has a menu (▾) after its name: "Remove" takes it out of the
+  query (but not the last one), "Sort ascending" and "Sort descending" make it
+  the `ORDER BY` of the query (instead of the one it had), and "Move left" and
+  "Move right" move it one place. A column of text also has "Is empty" and
+  "Is not empty", which list what it's empty for or isn't
+  (`WHERE mix_genre = ''`).
+
+They need a query that selects each column once (or `*`), so a query that starts
+with `WITH` can only be sorted.
+
+- The cover (such as `mix_cover`) is the cover art (which is served from `/covers/<id>`).
+- The love (such as `mix_loved`) is a heart: ❤️ for what is loved and ♡ for what isn't. Clicking it
+  loves it or not, by running `turnip <type> "WHERE <key> = '…'" -set-loved=…`
+  in the background. That needs to know what the row is, so the heart
+  can only be clicked when the query also selects the ID (`mix_id`, `track_id`
+  or `tracklist_id`) or the name (such as `artist_name`) of the row.
+- `mix_listened` is a tick: ✅ for one that was listened to and a faint ✓
+  for one that wasn't. Clicking it adds a listen (which is now), by running
+  `turnip mixes "WHERE mix_id = '…'" -set-listened=true`, so a mix that was
+  listened to gets another one. Like the heart, it can only be clicked when the
+  query also selects the ID (such as `mix_id`).
+
+  Neither reloads the page: the heart or tick changes straight away (on every
+  row of the page for the same one) and the command is run in the background. If
+  it fails, it goes back to how it was and says why. The rest of the page, such
+  as `mix_listened_time` or `mix_listened_count`, stays as it was until the query is run
+  again or the page is reloaded.
+- The addresses (such as `mix_urls`) are links, with one on each line. Only an address of
+  `http` or `https` is a link, and it opens in a new tab.
+- An ID (such as `mix_id`) is never shown. It's the ✏️ (edit) link instead, which
+  opens the page that changes the row (see below). What has a name instead of an
+  ID (a genre, grouping, artist or label) has ✏️ before its columns, when the
+  query selects the name (such as `artist_name`). So a query needs the ID or the
+  name to have the link.
+- A value (but a number other than a count) is a link that lists what has the
+  same value in the same tab, a count lists what has as many (such as
+  `WHERE label_track_count = 0`), such as the mixes of the same artist
+  (`WHERE mix_artist = 'Sound Quelle'`), and each label of a track lists the
+  tracks that have it. The mix of a row of a
+  tracklist (`mix_display_name`) lists the tracklist of the mix, by `mix_id`.
+- What a value is of another type is a small arrow (↗) after it, which says the
+  type when it's pointed at, and links to the tab of that type with the same
+  value:
+  - A field of another type, such as `track_title` of a tracklist, goes to that
+    type (the tracks with the title), and `mix_display_name` goes to the mix.
+  - A name of another type goes to it: the artist and album artist of a mix and
+    the artist of a track to the artist, the genre and grouping of a mix to the
+    genre and the grouping, and each label of a track to the label.
+  - The name of an artist goes to their mixes and tracks, of a genre or a
+    grouping to its mixes, and of a label to its tracks.
+  - A count goes to what was counted, unless it's 0: the mixes and tracks of an
+    artist, the tracks of a label, the mixes of a genre or a grouping (and the
+    tracks of the tracklists of a grouping), the tracklist of a mix, and where
+    a track is in the tracklists. A count needs the ID or the name of its row
+    to be selected.
+- A link to another type goes to the tab of that type that is named as the type
+  (such as "Mixes", in any case), or to the first tab of that type if there
+  isn't one. There is no link if there is no tab of that type.
+
+The app opens the database for each page, so it shows what has been synced since
+it was started.
+
+#### Editing
+
+The app changes something by running the same command as from a shell (see
+[Setting fields](#setting-fields)), so there is nothing that the app can do
+that the command can't.
+
+The ✏️ at the start of a row of any type opens a page with its fields. A field that is checked and has a
+value that is different from what it is now has a yellow border. The page is
+made from the `fields` table (see [Database](#database)): the fields are in the
+groups of their `group_name`, in the order of their `order_number`, and the
+`type` of a field is what it is in the form (`textbox` is several lines, `heart`
+is true or false, `date` says how a date is written). The groups are so that
+it's clear what changes the files:
+
+- "Audio file" (or "Audio files" for what has a name) has the fields that are
+  tags of the files, so setting them writes the files.
+- "Database only" has the ones that only exist in the database.
+- "Cue sheet" (or "Cue sheets" for a track) has what is written to the cue sheet
+  of the mix, or of each mix that has the track: the addresses of a mix, and
+  the labels and the addresses of a track.
+- "About the ..." has what can't be set, for reference, as it's listed.
+
+Each field that can be set has its value now (which stays as it is, for
+reference), a checkbox and a value to change it to. Only the fields that are
+checked are set. The addresses (and the labels of a track) are a box with one on
+each line. The command is at the top of the page, and it changes as the
+fields are checked and edited:
+
+```text
+turnip mixes "WHERE mix_id = '1f7a601a'" -set-loved=true -set-title='Group Therapy 698 !'
+turnip groupings "WHERE grouping_name = 'ASOT'" -set-name='A State of Trance'
+```
+
+When the page changes the files (of a mix, or of the mixes of a grouping, an
+artist or a genre), it has "Move the file to where it goes in the root
+directory after saving", which adds `--organize` to the command (see
+[Setting fields](#setting-fields)). It's checked at first. Until the root
+directory is set it can't be checked, and the page links to the settings to set
+it.
+
+At the end is "Remove this mix instead" (or the row of any other type, or all
+of the rows of a bulk edit), which adds `-remove` to the command in place of the
+fields (see [Removing](#removing)). Saving then asks to be sure first.
+
+"Save" runs that command and goes back to where the row was, and what the
+command said is shown if it fails. While it runs, the page shows how many mixes
+have been written with a bar, such as "Updating 3 of 15, 0:12 left", as a bulk
+edit can take a while. "Cancel" goes back without changing anything.
+
+"Bulk Edit…" at the top of a view opens the same page for all of the rows of the
+query that was run. Only the `WHERE` of the query is kept, as that is what finds
+the rows, so the command has it rather than the key of one:
+
+```text
+turnip mixes "WHERE mix_artist LIKE '%Above%'" -set-album-artist='Above & Beyond'
+```
+
+A query with no `WHERE` is `WHERE true`, and then the page warns in red that it
+will update all of that type.
+
+"Now" is the value that they all have, or how many different values there are
+(such as "7 different"), and what they don't all have of what can't be set isn't
+listed. A value to change to starts as the one that they all have, or empty. The
+rows are changed one at a time and it stops at the first that
+fails (see [Setting fields](#setting-fields)).
+
+#### Fields from 1001Tracklists
+
+Fields of a mix can be set from its tracklist on
+[1001Tracklists](https://www.1001tracklists.com), the same as
+[MixNerd](https://github.com/elliotchance/MixNerd) does. Which fields, and what
+they are set to, are the [settings](#turnip-settings). The site only answers a
+browser, so what is on the page of the tracklist is read by a bookmark in your
+browser and sent to the app. The edit page of a mix has a "1001Tracklists"
+section with the steps:
+
+1. Drag "Send to turnip" to the bookmarks bar. This is only needed once (and
+   again if the app is started at another address, or turnip has a new version
+   of it).
+2. "Search 1001Tracklists for …" searches the site for the artist and title of
+   the mix, in the same tab. Open the tracklist of the mix there. A mix that has
+   the address of its tracklist on the site (or its short link, such as
+   `https://1001.tl/1u7zqrvk`) in its `urls` has "Open the
+   tracklist of the mix" in place of the search, which goes straight to it.
+3. On the tracklist, click the bookmark. It reads the page and sends it to the
+   app, which shows the edit page of the mix that was last searched for again,
+   with the fields of the settings checked and filled in.
+
+Searching leaves the edit page, so anything changed there that wasn't saved is
+lost (the page says so). Make any other changes after coming back from the
+tracklist. Nothing is changed until it's saved, which writes the tags of the
+audio file and syncs it, the same as `turnip mixes -set-…` (see
+[Setting fields](#setting-fields)).
+
+The app has a "Settings" page, at the right of the tabs, which changes them by
+running `turnip settings`. A field can also start checked with a value in the
+address of any edit page, as `set-<field>=<value>`.
+
+### turnip view
+
+```sh
+turnip view [--db path] <id>
+```
+
+Lists what a view of the app (a tab) has, by running its query. The ID is the
+one that `turnip views` lists, which is also in the address of the view in the
+app (`/views/<id>`):
+
+```sh
+turnip view 5c014ae3
+```
+
+What is listed is the same as the command of the type of the view with the
+query of the view, so a view of mixes is `turnip mixes "<its query>"`.
+
+### turnip views
+
+```sh
+turnip views [--db path]
+turnip views [--db path] --add <type> [-set-FIELD=value...]
+turnip views [--db path] <id> -set-FIELD=value...
+turnip views [--db path] --remove <id>
+```
+
+Lists the views of the app in the order of their tabs, with their IDs and how
+many rows each had when its query was last run (by the app, by
+[`turnip view`](#turnip-view), or when it was added or its query was set):
+
+```text
+ID        TYPE        NAME        ROWS  MAIN
+581e5824  genres      Genres      7
+5e687631  groupings   Groupings   3
+5bd593ee  artists     Artists     983
+5d5869e1  labels      Labels      34
+5c014ae3  mixes       Mixes       135   ✓
+50c932b8  tracklists  Tracklists  1909
+522963e7  tracks      Tracks      1401
+```
+
+`--add` adds a view of a type (`genres`, `groupings`, `artists`, `labels`,
+`mixes`, `tracklists` or `tracks`) as the last tab, and lists it with its new
+ID. An ID with `-set-FIELD=value` changes that view, and `--remove` removes it:
+
+```sh
+turnip views --add mixes -set-name='To hear' -set-query='WHERE NOT mix_listened'
+turnip views 5f088ee1 -set-name='Loved' -set-query='WHERE mix_loved' -set-main=true
+turnip views --remove 5f088ee1
+```
+
+What can be set, when a view is added or changed:
+
+| Field   | Value                                                                  |
+| ------- | ---------------------------------------------------------------------- |
+| `name`  | The name of the tab. A new view without one has the name of its type, with a number if there is one already. |
+| `query` | The query, as for the command of the type: SQL that is a `SELECT`, or only what follows the `FROM` (such as `WHERE mix_loved`) to list the usual fields of the app. Empty is the query that lists everything. It has to be one that runs. |
+| `main`  | `true` makes it the view that the app opens with, in place of the one that was. |
+
+Nothing is changed if any of it is wrong. The view that is removed can't be the
+only one, and the first of the others becomes the main one if it was. The app
+changes its tabs by running these commands.
+
+### turnip settings
+
+```sh
+turnip settings [--db path] [-set-NAME=value...]
+```
+
+Lists every setting, each as the argument that sets it to what it is, so that a
+line can be copied to change it. The settings only exist in the database, and a
+new database has the defaults.
+
+The first two are where the files of the mixes are moved to by
+[turnip organize](#turnip-organize):
+
+- `-set-root-dir` is the directory that they are moved into. It's empty at
+  first, and nothing is moved until it's set. It's a whole path, or starts with
+  `~` (which is the home directory).
+- `-set-file-name` is where each goes in it, which can have directories.
+
+```text
+-set-root-dir=''
+-set-file-name='${mix_grouping}/${mix_year}/${mix_artist} - ${mix_title}'
+```
+
+Two more are of what else a move does:
+
+- `-set-move-globs` (empty at first, so nothing else is moved) is the other
+  files in the folder of a mix that are moved with it into the folder that it
+  goes to, as globs one per line, such as `*.jpg`. `*` is every other file in
+  the folder. A file of another mix, a cue sheet (which is only moved with its
+  own mix, and written again for where it goes), a folder, and a file
+  where a file of the same name already is are never moved. A folder that has
+  other mixes that stay in it is shared, so a mix only takes the files that are
+  named as its file is (such as `Colorcast 291.jpg` of `Colorcast 291.mp3`).
+  The rest (such as a `cover.jpg` of the folder) go with the last mix that
+  leaves it.
+- `-set-remove-empty-dirs` (`false` at first) removes the folder that a move
+  leaves empty, and then each folder that it's in that that leaves empty, up to
+  (and not) the root directory. A folder that only has a `.DS_Store` is empty.
+  A folder that isn't in the root directory is never removed.
+
+```sh
+turnip settings -set-move-globs=$'*.jpg\n*.png' -set-remove-empty-dirs=true
+```
+
+`-set-cover-file` (`false` at first) writes the cover art of the mixes to
+`cover.jpg` in their folders: each folder that has a mix with cover art gets the
+cover art of its first mix (in the order of their paths), as it is in the file
+when that's a JPEG, and otherwise made a JPEG. A `cover.jpg` that is there
+already is replaced when it's not that cover art (such as one that a move glob
+moved there with another mix), and left as it is when it is. They are written
+after each sync, and after mixes are changed or moved.
+
+Two are of labels, each one per line:
+
+- `-set-ignore-labels` (empty at first) is the names of the labels that are
+  never a label of a track (whatever their case), from a cue sheet, a tracklist
+  or `-set-labels`, even when the label exists already.
+- `-set-comment-labels` (`#\d+` at first) is regular expressions of what in the
+  square brackets of a track is its comment rather than a label, whatever its
+  case. The whole of a label has to match, so `#\d+` is `[#12]` but not `[Armada #12]`. A cue sheet
+  that has one is written with it as the comment when it's read.
+
+```sh
+turnip settings -set-ignore-labels=$'Free Download\nWhite Label'
+```
+
+For each field of a mix that the edit page sets, there are two, which are what
+is set from its tracklist on 1001Tracklists (see
+[Fields from 1001Tracklists](#fields-from-1001tracklists)):
+
+- `-set-1001tracklists-FIELD` is what the field is set to.
+- `-set-1001tracklists-FIELD-enabled` is if the field is set at all (`true` or
+  `false`). A field that isn't enabled keeps what it would be set to, for when
+  it is enabled again.
+
+The defaults are mostly the settings of MixNerd, but the title is only the
+title (without the date), and the episode, the location and the tracklist are
+set too. They
+are the only ones that are enabled:
+
+```text
+-set-root-dir=''
+-set-file-name='${mix_grouping}/${mix_year}/${mix_artist} - ${mix_title}'
+-set-move-globs=''
+-set-remove-empty-dirs=false
+-set-cover-file=false
+-set-ignore-labels=''
+-set-comment-labels='#\d+'
+-set-1001tracklists-grouping='${import_grouping}'
+-set-1001tracklists-grouping-enabled=true
+-set-1001tracklists-track-number=''
+-set-1001tracklists-track-number-enabled=false
+-set-1001tracklists-track-total=''
+-set-1001tracklists-track-total-enabled=false
+-set-1001tracklists-disc-number=''
+-set-1001tracklists-disc-number-enabled=false
+-set-1001tracklists-disc-total=''
+-set-1001tracklists-disc-total-enabled=false
+-set-1001tracklists-artist='${import_artist}'
+-set-1001tracklists-artist-enabled=true
+-set-1001tracklists-album-artist='${import_artist}'
+-set-1001tracklists-album-artist-enabled=true
+-set-1001tracklists-title='${import_name}'
+-set-1001tracklists-title-enabled=true
+-set-1001tracklists-album='${import_date} ${import_name}'
+-set-1001tracklists-album-enabled=true
+-set-1001tracklists-date='${import_year}'
+-set-1001tracklists-date-enabled=true
+-set-1001tracklists-genre='${import_genre}'
+-set-1001tracklists-genre-enabled=true
+-set-1001tracklists-comment='${import_short_link}'
+-set-1001tracklists-comment-enabled=true
+-set-1001tracklists-composer=''
+-set-1001tracklists-composer-enabled=false
+-set-1001tracklists-cover='${import_artwork}'
+-set-1001tracklists-cover-enabled=true
+-set-1001tracklists-loved=''
+-set-1001tracklists-loved-enabled=false
+-set-1001tracklists-name='${import_name}'
+-set-1001tracklists-name-enabled=true
+-set-1001tracklists-episode='${import_episode}'
+-set-1001tracklists-episode-enabled=true
+-set-1001tracklists-location='${import_location}'
+-set-1001tracklists-location-enabled=true
+-set-1001tracklists-tracklist='${import_tracklist}'
+-set-1001tracklists-tracklist-enabled=true
+-set-1001tracklists-urls=''
+-set-1001tracklists-urls-enabled=false
+```
+
+A field that is enabled is set to its value, where each variable is replaced by
+what the tracklist has (and each expression by what it is, see below), and the
+spaces at the start and the end are removed. A field whose value is only
+variables and expressions that are nothing for the tracklist (such as a
+tracklist without a genre) isn't set either. The variables:
+
+Each variable starts with `import_`, as it's what is imported, so that it isn't
+taken for a field of a mix (such as `${mix_artist}` in a file name). The rest of
+it is the field that it's usually for (such as `${import_grouping}` for the
+grouping), or what the page has (such as `${import_url}`).
+
+| Variable                | Value                                                              |
+| ----------------------- | ------------------------------------------------------------------ |
+| `${import_artist}`      | The artist, from the title of the tracklist, such as `Sound Quelle`. |
+| `${import_name}`        | The name of the mix: the title of the tracklist without the artist, the location and the date, such as `Colorcast 291`. It usually has the source, the episode and a subtitle. It's what is before the date if the title isn't `<artist> - <name> <date>` (or with `@`), and the whole title without a date. |
+| `${import_episode}`     | The episode, which is the number at the end of the name, such as `291` (or `1000` of `Episode 1000`, `Ep. 1000` or `#1000`). A number that looks like a year (such as `Ibiza 2026`) isn't one, unless it's said to be an episode. What is before the first comma is first, as what is after it is a subtitle, such as `259` of `Colorcast 259, Colorize`. |
+| `${import_location}`    | Where a set at an event was played, which is what is after the `@` of `<artist> - <name> @ <location> <date>` (such as `Area One, Ahoy, Rotterdam, Netherlands` of `Armin van Buuren - A State Of Trance Festival @ Area One, Ahoy, Rotterdam, Netherlands 2025-02-21`), or what is after the first comma (not in brackets) of `<artist> @ <name>, <location> <date>`, such as `Ziggo Dome Amsterdam, Netherlands` of `Above & Beyond @ ABGT 200, Ziggo Dome Amsterdam, Netherlands 2016-09-24`. If the title ends with brackets that have a comma in them, it's what is in them without a date, such as `Tang Club, Beijing, China` of `Armin van Buuren @ A State Of Trance 320 (Tang Club, Beijing, China 2007-09-30) 2007-10-04`. It's empty for any other title. |
+| `${import_date}`        | The date, from the title, such as `2026-10-15`. |
+| `${import_year}`        | The year of the date, such as `2026`. |
+| `${import_grouping}`    | The first source, which is the radio show or the event, such as `Colorcast`. |
+| `${import_genre}`       | The styles of music, such as `Trance, Progressive`. |
+| `${import_track_count}` | How many tracks it has. |
+| `${import_tracklist}`   | The tracks as a [tracklist](#tracklist), such as `[01:02:03] 7. Artist - Title (Version) [Label]` (without a time where the site has none). |
+| `${import_title}`       | The whole title of the tracklist as it is, such as `Sound Quelle - Colorcast 291 2026-10-15`. |
+| `${import_url}`         | The address of the page of the tracklist. |
+| `${import_short_link}`  | The short link of the tracklist, such as `https://1001.tl/1u7zqrvk`. |
+| `${import_artwork}`     | The address of the image of the artwork. |
+| `${import_duration}`    | How long it is, as the site shows it, such as `1:59:47`. |
+
+### Expressions
+
+`${{ ... }}` is an expression of SQL, which is replaced by what it is. It can use
+everything that a query of the app can (such as `CASE`, `COALESCE`, `NULLIF`,
+`||`, `UPPER`, `SUBSTRING` and `CAST`), and each variable is a column of the
+same name (without the `${}`). NULL is nothing. The values of the variables are
+never a part of the SQL, so a quote in a title is only a quote.
+
+A part that is only there with a value, such as the location of a set at an
+event:
+
+```
+${import_name}${{ COALESCE(' @ ' || NULLIF(import_location, ''), '') }}
+```
+
+That is `Colorcast 291` of `Sound Quelle - Colorcast 291 2026-10-15`, and
+`A State Of Trance Festival @ Ahoy, Rotterdam, Netherlands` of
+`Armin van Buuren - A State Of Trance Festival @ Ahoy, Rotterdam, Netherlands 2025-02-21`.
+The same as a `CASE`:
+
+```
+${{ CASE WHEN import_location = '' THEN import_name ELSE import_name || ' @ ' || import_location END }}
+```
+
+An expression that can't be run (such as one with a column that isn't a
+variable) is an error when the setting is saved, and an expression that fails
+for a tracklist (such as a `CAST` of what isn't a number) is an error when it's
+imported.
+
+A setting is changed with the argument that it is listed as (in single quotes,
+so that the shell leaves the variables), and then they are all listed:
+
+```sh
+turnip settings -set-1001tracklists-comment='${import_short_link}
+${import_tracklist}'
+turnip settings -set-1001tracklists-album-enabled=false
+turnip settings -set-1001tracklists-composer='${import_grouping}' -set-1001tracklists-composer-enabled=true
+```
+
+A variable has to be one of the above, and an enabled setting has to be `true`
+or `false`. Nothing is changed if any of it is wrong. The settings page of the
+app changes them by running this command.
+
+The settings page also has a preview (which is hidden until it's opened) of
+where `turnip organize` would put some example mixes, which changes as the root
+directory and the file name are typed (before they are saved). The examples
+aren't of the library: they show a mix with all of its fields, one without a
+grouping, one without a date, one with a slash and a colon, and one
+that only has its file.
+
+### turnip organize
+
+```sh
+turnip organize [--db path] [--dry-run] [query]
+```
+
+Moves the files of the mixes into the root directory, each to the path that the
+file name (see [turnip settings](#turnip-settings)) makes from its fields, and
+changes where they are in the database. The query is as for
+[turnip mixes](#turnip-mixes): only the mixes that it lists are moved, or all of
+them without one. The root directory has to be set first:
+
+```sh
+turnip settings -set-root-dir=/Volumes/Music/Mixes
+turnip organize --dry-run "WHERE mix_grouping = 'Colorcast'"
+```
+
+```text
+2 of 4 mixes to move into /Volumes/Music/Mixes
+skipped ~/Downloads/mixes/cc-copy.mp3: /Volumes/Music/Mixes/Colorcast/2026/Sound Quelle - Colorcast 291.mp3 is where another mix goes
+[1/2] ~/Downloads/mixes/cc291.mp3 (with its cue sheet)
+    -> /Volumes/Music/Mixes/Colorcast/2026/Sound Quelle - Colorcast 291.mp3
+[2/2] ~/Downloads/mixes/cc292.mp3
+    -> /Volumes/Music/Mixes/Colorcast/2026/Sound Quelle - Colorcast 292.mp3
+
+nothing moved (--dry-run), 1 already there, 1 skipped
+```
+
+Organize also makes what goes with each mix right for where it is, including
+the mixes that are already there (but not in a dry run): each cue sheet is
+written again as turnip writes it (one that would be the same isn't touched),
+and with `-set-cover-file=true` each folder's `cover.jpg` is made the cover art
+of its first mix.
+
+Where every mix goes is worked out first, so the number of moves is known, and
+each move is then shown, numbered, as it's done. `--dry-run` (or `-dry-run`, and
+it can be after the query) only shows them. A mix is skipped (and not moved)
+when a file is already where it would go, or another mix goes there. Every move
+(also from the app, `-organize` of a sync or of a set) checks again right
+before the file is moved, and fails rather than replace a file that is there.
+
+With `-set-move-globs` (see [turnip settings](#turnip-settings)), each other
+file that is moved with a mix is under it as `+` and its name, and each that
+isn't (as a file is already where it would go) as `!` and why:
+
+```text
+[1/1] /Volumes/Music/Mixes/in/cc291.mp3
+    -> /Volumes/Music/Mixes/Colorcast/2026/Sound Quelle - Colorcast 291.mp3
+    +  cover.jpg
+    !  notes.txt is not moved, /Volumes/Music/Mixes/Colorcast/2026/notes.txt already exists
+```
+
+With `-set-remove-empty-dirs=true`, each folder that the moves leave empty is
+removed (up to the root directory) and printed as
+`removed the empty directory …`.
+
+`mix_new_path` of a mix is where it would be moved to, which is the same as its
+`mix_path` when it's already there, and empty when the root directory isn't
+set. It's calculated whenever the mixes change, and for all of them when the
+root directory or the file name is changed, so the mixes that would be moved
+are:
+
+```sh
+turnip mixes "WHERE mix_new_path <> mix_path"
+```
+
+In the app, "Organize…" at the top of a view of mixes shows where the mixes that
+its query lists would be moved to, and moves them (by running
+`turnip organize` with the query) when "Organize" is pressed.
+
+The file name is text with the fields of the mix as variables, where a `/` is a
+directory. A variable is any field of the view of the mixes (see
+[turnip mixes](#turnip-mixes)), by its name, such as `${mix_artist}`,
+`${mix_title}`, `${mix_name}`, `${mix_grouping}`, `${mix_episode}`,
+`${mix_date}`, `${mix_year}` (the year of the date), `${mix_track_number}`,
+`${mix_format}` or `${mix_id}`. Only `${mix_new_path}` can't be, as it's where
+the file name puts the mix. The extension of the file is added to it.
+
+- What can't be in the name of a file on some disks (`/ \ : * ? " < > |`) is a
+  dash, and spaces in a row are one.
+- Spaces, dashes and dots at the start and the end of a directory or a name are
+  removed, so a mix without a title is `Artist` rather than `Artist - `.
+- A directory that is empty for a mix (such as the grouping of a mix without
+  one) is left out. A mix whose name is empty keeps the name of its file.
+- A directory that already exists in another case (on a Mac, where `ASOT` and
+  `asot` are the same) is used as it is.
+
+A mix with a cue sheet has it moved next to it, with the same name and `.cue`,
+and it's written again as turnip writes it (see [tracklist](#tracklist)), with
+the new name of the audio file. A mix
+whose cue sheet is of several audio files is skipped. A file can be moved to
+another disk. When a directory in the root directory is left empty by a move,
+it is removed (and so is each directory that it was in that that leaves empty).
+
+What the database has of the mix stays with it: its ID, its listens, its
+tracklist and if it's loved.
+
+### turnip stats
+
+```sh
+turnip stats [--db path]
+```
+
+Shows the totals of everything in the database:
+
+```text
+Mixes:      47
+Duration:   63:41 (2.7 days)
+Size:       7.9 GB
+Artists:    14
+Groupings:  1
+Genres:     4
+Listened:   4 of 47 mixes (6 listens)
+```
+
+## Database
+
+A `.turnip` file is a vsql database. Each type that is listed (see
+[Queries](#queries)) is a view with the same name, and its columns are the
+fields that `turnip fields` describes, which start with what they are of (such
+as `mix_title`). A query is of the views. The tables keep the names of their
+columns without it (such as `title` of `mixes_data`).
+
+Each view is on top of a table that has what is stored of the type, which has
+`_data` at the end of its name, such as `mixes_data` for `mixes`. The rest of
+the view is calculated from the other tables whenever it's queried, such as how
+many mixes an artist has or the artist of a track in a tracklist, so it's always
+right. Those columns are marked "calculated" below, and they aren't in the
+table. What is changed (by turnip, or by SQL) is changed in the tables.
+
+The columns below are named as they are in the tables. In the views each one
+starts with what it is of (`title` of `mixes_data` is `mix_title` of `mixes`,
+and `track_count` of the `artists` view is `artist_track_count`), which is
+what `turnip fields` lists.
+
+A name (such as an artist) is matched without its case, so the tables that have
+names have columns of them in lower case for the views to find them by, which end
+with `_key` (such as `artist_key`). They are generated by vsql from the names,
+and they have indexes.
+
+Each table of a type has `added_time` and `modified_time` (TIMESTAMP WITH TIME
+ZONE, in UTC), which the views have as the local date and time (as VARCHAR).
+
+The text of the tracklist of a mix is the one column that is calculated but is
+kept in the table, as SQL can't write it. It's written at the end of every
+`turnip sync`.
+
+The `mixes` view has one row for each audio file:
+
+| Column          | Type             | Description                                 |
+| --------------- | ---------------- | ------------------------------------------- |
+| `path`          | VARCHAR          | The absolute path (this is the primary key) |
+| `id`            | VARCHAR          | A short random ID that never changes        |
+| `title`         | VARCHAR          | Tag                                         |
+| `artist`        | VARCHAR          | Tag                                         |
+| `album`         | VARCHAR          | Tag                                         |
+| `album_artist`  | VARCHAR          | Tag                                         |
+| `composer`      | VARCHAR          | Tag                                         |
+| `genre`         | VARCHAR          | Tag                                         |
+| `"GROUPING"`    | VARCHAR          | The grouping tag, which is `grouping` in a query of turnip |
+| `date`  | VARCHAR          | Date tag, as written (often only the year)  |
+| `track_number`  | INTEGER          | The number of the track tag (the `3` of `3/12`) |
+| `track_total`   | INTEGER          | The total of the track tag (the `12` of `3/12`) |
+| `disc_number`   | INTEGER          | The number of the disc tag                  |
+| `disc_total`    | INTEGER          | The total of the disc tag                   |
+| `comment`       | VARCHAR          | Tag                                         |
+| `format`        | VARCHAR          | The codec, such as `mp3` or `flac`          |
+| `duration`      | DOUBLE PRECISION | Seconds                                     |
+| `bit_rate`      | INTEGER          | Bits per second                             |
+| `sample_rate`   | INTEGER          | Hz                                          |
+| `channels`      | INTEGER          |                                             |
+| `size`          | BIGINT           | Bytes                                       |
+| `audio_modified_time` | BIGINT   | The audio file's modified time (Unix seconds) |
+| `cue_path`      | VARCHAR          | The cue sheet that points to the file       |
+| `cue_modified_time` | BIGINT       | The cue sheet's modified time (Unix seconds) when it was last loaded, 0 before |
+| `track_count`   | INTEGER          | Calculated: how many tracks it has in `tracklists`, 0 without a cue sheet |
+| `cover_id`      | VARCHAR          | The `id` of its cover in `covers`           |
+| `cover_format`  | VARCHAR          | The format of the cover art in the file, such as `jpeg` or `png` |
+| `cover_size`    | INTEGER          | The bytes of the cover art in the file      |
+| `cover_width`   | INTEGER          | The width of the cover art in the file, in pixels |
+| `cover_height`  | INTEGER          | The height of the cover art in the file, in pixels |
+| `listened_time`   | VARCHAR          | Calculated: the local date of its last listen |
+| `listened_count` | INTEGER         | Calculated: how many rows it has in `listened` |
+| `listened`      | BOOLEAN          | Calculated: if it has any                   |
+| `loved`         | BOOLEAN          | If it's loved                               |
+| `name`          | VARCHAR          | Its name, which only exists in the database |
+| `new_path`      | VARCHAR          | Calculated: where `turnip organize` would move it to (empty without a root directory) |
+| `episode`       | VARCHAR          | Its episode, which only exists in the database |
+| `location`      | VARCHAR          | Where it was played, which only exists in the database |
+| `tracklist`     | VARCHAR          | Calculated (at the end of a sync): the text of its tracklist |
+
+No column of a table is `NULL` (other than the `row_count` of a view). A tag
+that the file doesn't have is empty text (or `0` for a number), and a track or
+disc number that isn't a number is `0`.
+
+The `mixes`, `tracklists`, `tracks`, `artists`, `groupings`, `genres` and
+`labels` views all have a `loved` column (BOOLEAN), which is if it's loved.
+They also all have `url_count` (INTEGER) and `urls` (VARCHAR), which are
+calculated from the tables of addresses below: how many addresses it has, and
+all of them in the order of the addresses with a new line between them (empty
+without any).
+
+The `covers` table has the cover art of the files. The files that have the same
+cover art have the same cover, and a cover is never removed:
+
+| Column         | Type    | Description                                      |
+| -------------- | ------- | ------------------------------------------------ |
+| `id`           | VARCHAR | Primary key. It's from the image (a part of its SHA-256) |
+| `content_type` | VARCHAR | Always `image/jpeg`                              |
+| `format`       | VARCHAR | Always `jpeg`                                    |
+| `size`         | INTEGER | The bytes of the image                           |
+| `width`        | INTEGER | The width of the image in pixels                 |
+| `height`       | INTEGER | The height of the image in pixels                |
+| `data`         | VARCHAR | The image in Base64, no larger than 256x256      |
+
+The format, size, width and height are of the image as it's kept, which has
+been made smaller if the cover art of the file was larger. The ones of the cover
+art that is in the file are the `cover_` columns of `mixes`.
+
+The `tracks` view has every track that has been in a cue sheet. A track is an
+artist, a title and a version (the case is ignored, and the first way they were
+written is kept), so the same track in several mixes is one row. Like an artist, a track is
+added by `turnip sync` and never removed:
+
+| Column      | Type    | Description                                         |
+| ----------- | ------- | --------------------------------------------------- |
+| `id`        | VARCHAR | Primary key. A short ID that never changes          |
+| `artist`    | VARCHAR | The `PERFORMER` of the cue sheet, empty for `ID`    |
+| `title`     | VARCHAR | Without the version and the square brackets, empty for `ID` |
+| `version`   | VARCHAR | The parentheses at the end of the title, empty for none |
+| `tracklist_count` | INTEGER | Calculated: how many tracklists (of files that are in the database) have it |
+| `labels`    | VARCHAR | Calculated: its labels from `track_labels`, in order with ` / ` between them, such as `ARMADA / DRUMCODE` |
+
+The `track_labels` table has the labels of each track, as a set: a label is
+added when a tracklist that has it is read, once whatever its case, and it's
+never removed (unless the track is):
+
+| Column      | Type    | Description                                         |
+| ----------- | ------- | --------------------------------------------------- |
+| `track_id`  | VARCHAR | The `id` of the track                               |
+| `label`     | VARCHAR | The label, as it was first written                  |
+| `label_key` | VARCHAR | Generated: the label in lower case                  |
+
+The `tracklists` view has the tracks of each file in the order they are played,
+which are read from its cue sheet:
+
+| Column           | Type             | Description                          |
+| ---------------- | ---------------- | ------------------------------------ |
+| `mix_path`       | VARCHAR          | The `path` of the file               |
+| `track_number`   | INTEGER          | The position in the tracklist, from 1 |
+| `track_id`       | VARCHAR          | The `id` of the track in `tracks`    |
+| `start_time`     | DOUBLE PRECISION | Where the track starts in the file   |
+| `duration`       | DOUBLE PRECISION | Up to the next track, or the end     |
+| `notes`          | VARCHAR          | The comment of the track             |
+| `estimated`      | BOOLEAN          | If `start_time` is estimated         |
+| `id`             | VARCHAR          | Calculated: the `id` of the mix with a `2` first, and the position, such as `287bdc1d-1` |
+| `track_artist`, `track_title`, `track_version` | VARCHAR | Calculated: those of the track in `tracks` |
+| `mix_id`, `mix_name`, `mix_title`, `mix_artist` | VARCHAR | Calculated: the `id`, `name`, `title` and `artist` of the mix |
+| `mix_display_name` | VARCHAR | Calculated: what the mix is shown as (its `name`, or else its `title`, or else its `path`) |
+| `mix_grouping`, `mix_date`, `mix_genre`, `mix_cover` | VARCHAR | Calculated: the grouping, `date`, `genre` and `cover_id` of the mix |
+
+In the view, the columns of the row itself start with `tracklist_` (such as
+`tracklist_id` and `tracklist_duration`), and `mix_path` and `track_id` are as
+they are.
+
+The `artists` view has every artist that a file (as its artist or its album
+artist) or a track (the `PERFORMER` in a cue sheet) has had:
+
+| Column        | Type    | Description                                    |
+| ------------- | ------- | ---------------------------------------------- |
+| `name`        | VARCHAR | Primary key                                    |
+| `mix_count`   | INTEGER | Calculated: how many files have the artist, as their artist or album artist |
+| `track_count` | INTEGER | Calculated: how many rows of `tracks` have the artist |
+| `notes`       | VARCHAR | Only in the database, `turnip sync` keeps them |
+
+An artist is added by `turnip sync` and it's never removed, so an artist stays
+(with counts of 0) when no file or track has it any more. The case of a name is
+ignored, and the first way that it was written is kept.
+
+The `labels` view has every label that a track has had, which is added and kept
+in the same way as an artist:
+
+| Column        | Type    | Description                                    |
+| ------------- | ------- | ---------------------------------------------- |
+| `name`        | VARCHAR | Primary key                                    |
+| `track_count` | INTEGER | Calculated: how many tracks have the label (in `track_labels`) |
+| `notes`       | VARCHAR | Only in the database, `turnip sync` keeps them |
+
+The `genres` view has every genre that a file has had, which is also added and
+kept in the same way. The one with an empty `name` is the files that have no
+genre:
+
+| Column           | Type    | Description                                     |
+| ---------------- | ------- | ----------------------------------------------- |
+| `name`           | VARCHAR | Primary key                                     |
+| `mix_count`      | INTEGER | Calculated: how many files have the genre       |
+| `listened_count` | INTEGER | Calculated: how many of those have been listened to |
+| `size`           | BIGINT  | Calculated: the bytes of its files              |
+
+The `groupings` view has every grouping that a file has had. The one with an
+empty `name` is the files that have no grouping. A grouping is also only added
+by `turnip sync`:
+
+| Column           | Type    | Description                                     |
+| ---------------- | ------- | ----------------------------------------------- |
+| `name`           | VARCHAR | Primary key                                     |
+| `earliest_date`  | VARCHAR | Calculated: the first `date` of its files |
+| `latest_date`    | VARCHAR | Calculated: the last `date` of its files |
+| `mix_count`      | INTEGER | Calculated: how many files have the grouping    |
+| `listened_count` | INTEGER | Calculated: how many of those have been listened to |
+| `track_count`    | INTEGER | Calculated: how many rows of `tracks` are in the tracklists of those files |
+| `size`           | BIGINT  | Calculated: the bytes of its files              |
+| `notes`          | VARCHAR | Only in the database, `turnip sync` keeps them  |
+| `cover_id`       | VARCHAR | The `id` of its cover art in `covers`           |
+
+The cover art of a grouping is the cover art of the first of its files (in the
+order of their paths) that has any, at the first sync where there is one. It's
+never changed after that. The files that have no grouping don't have one.
+
+There is a table of addresses (such as the page of an artist, or where a mix is
+from) for each of those, with the column that says what the address is of:
+
+| Table           | Column          | What it is                      |
+| --------------- | --------------- | ------------------------------- |
+| `mix_urls`      | `mix_id`        | The `id` of the mix             |
+| `track_urls`    | `track_id`      | The `id` of the track           |
+| `artist_urls`   | `artist`        | The `name` of the artist        |
+| `grouping_urls` | `"GROUPING"`    | The `name` of the grouping      |
+| `genre_urls`    | `genre`         | The `name` of the genre         |
+| `label_urls`    | `label`         | The `name` of the label         |
+
+Each also has `url` (VARCHAR, the primary key with the first column) and `notes`
+(VARCHAR). They only exist in the database, and they're set with `-set-urls`
+(see above) or on the edit page. A row can be inserted into the database too,
+and it's in the `url_count` and `urls` of what it's of straight away. A name is matched without its case,
+so the tables of the addresses of names also have a generated column of it in
+lower case, such as `artist_key`.
+
+The `listened` table has a row for each time that a file was listened to, so a
+file can have many:
+
+| Column        | Type      | Description                    |
+| ------------- | --------- | ------------------------------ |
+| `path`        | VARCHAR   | The `path` of the file         |
+| `listened_time` | TIMESTAMP WITH TIME ZONE | When it was listened to (in UTC) |
+
+Listens only exist in the database. They are not read from or written to the
+tags of the files, and `turnip sync` does not change them.
+
+The `fields` table is the registry of every field of every type, which is what
+`turnip fields`, the help of the commands and the app describe the fields from:
+
+| Column        | Type    | Description                                              |
+| ------------- | ------- | -------------------------------------------------------- |
+| `table_name`  | VARCHAR | The view that it's a column of, such as `mixes`          |
+| `column_name` | VARCHAR | The column, such as `mix_count`. The primary key with `table_name` |
+| `cli_name`    | VARCHAR | The argument that sets it, such as `-set-title`, or empty for one that can't be set |
+| `type`        | VARCHAR | How it's shown and what it can be, such as `number`, `textbox` or `date` (see [turnip fields](#turnip-fields)). Not the type of the column |
+| `updatable`   | BOOLEAN | If it can be set. What is only read (such as `bit_rate`) can't be |
+| `id3_tag`     | VARCHAR | The frame of the ID3v2 tag that it's read from and written to, such as `TIT2`, or empty for one that isn't of the audio file |
+| `description` | VARCHAR | What the field is, in a sentence                         |
+| `group_name`  | VARCHAR | The group that it's in where it's edited in the app, such as `Audio file` or `Database only` |
+| `order_number` | INTEGER | Where it is where it's edited in the app: the fields of a group are in this order, and the groups are in the order of their first field |
+
+`group_name` and `order_number` are only for the app. A command lists the fields
+in the order of their names.
+
+It's written by `turnip init` from what turnip knows of its fields, and
+`turnip sync` writes it again if it's not that, so a change to it doesn't last.
+
+The `views` table has the tabs of the [app](#turnip-app):
+
+| Column      | Type    | Description                                          |
+| ----------- | ------- | ---------------------------------------------------- |
+| `id`        | VARCHAR | Primary key. A short random ID, for `/views/<id>`    |
+| `kind`      | VARCHAR | The type: `genres`, `groupings`, `artists`, `labels`, `mixes`, `tracklists` or `tracks` |
+| `name`      | VARCHAR | What its tab is called                               |
+| `query`     | VARCHAR | Its query, which is SQL                              |
+| `tab_order` | INTEGER | The tabs are in this order                           |
+| `is_main`   | BOOLEAN | True for the one view that the app opens with        |
+| `row_count` | INTEGER | How many rows its query had when it was last run, which its tab shows. NULL when it never ran |
+
+The views only exist in the database, and `turnip sync` does not change them.
+
+The `settings` table has the [settings](#turnip-settings):
+
+| Column    | Type    | Description                                                    |
+| --------- | ------- | -------------------------------------------------------------- |
+| `name`    | VARCHAR | Primary key. The name, such as `1001tracklists_album_artist`   |
+| `setting` | VARCHAR | Its value, such as `${import_artist}`, or `true` or `false`    |
+
+It only has the settings that were set: one that isn't in it has its default.
+The settings only exist in the database too.
+
+The `turnip` table has the version of the database, which is how many
+migrations it has had. A migration is a change to the schema, and turnip has a
+list of them in their order. `turnip init` makes a new database with all of
+them from the first, and a database that was made by an older turnip has the
+ones that it hasn't had when it's opened (each one with its version, or not at
+all), so it's upgraded with everything in it. A database that was made by a
+newer turnip is refused. There is one migration so far, which makes the tables.
+The `turnip_views` table has a hash of the views of the kinds, which are made
+again (and counted) when a database is opened by a turnip whose views aren't
+the same, so they are always as this turnip has them.

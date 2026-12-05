@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "modules": {
+        "elliotchance.vsql": {
+            "requested": "elliotchance.vsql@v1.9.85",
+            "resolved": "v1.9.85",
+            "revision": "705ad4601de862b5b388843e74ec858df6f2f2b3",
+            "url": "https://github.com/elliotchance/vsql",
+            "hash": "4da7f604b7c0e255241bb4caad12d0bc2039c44cd191e2bc17ba1aa29fca1498"
+        }
+    }
+}
