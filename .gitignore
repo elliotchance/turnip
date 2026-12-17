@@ -1,0 +1,7 @@
+/turnip
+*.turnip
+*.turnip.*
+*.turnip-wal
+*.dSYM
+.DS_Store
+/Music/
