@@ -21,6 +21,24 @@ fn edit_fields(registry []FieldRow) []FieldRow {
 	return fields
 }
 
+// first_fields are the fields of a mix that are first on its edit page, in their
+// order.
+const first_fields = ['file_cover', 'file_artist', 'file_album_artist', 'file_title', 'file_album',
+	'file_grouping', 'file_track_number', 'file_track_total', 'file_disc_number', 'file_disc_total']
+
+// form_order is fields in the order of the edit page: the first ones (see
+// first_fields), and then the others in the order that they had. It's only of
+// the page, as the settings and the commands have the order of the fields table.
+fn form_order(fields []FieldRow) []FieldRow {
+	mut ordered := []FieldRow{}
+	for name in first_fields {
+		ordered << fields.filter(it.column_name == name)
+	}
+	ordered << fields.filter(it.column_name !in first_fields)
+
+	return ordered
+}
+
 // is_edited is if the field is one that the app has an element of a form for.
 // The page of a tracklist isn't, as it's only shown as its size (it's set by
 // the bookmark, or turnip import).
@@ -52,15 +70,14 @@ fn edit_value(row map[string]string, field FieldRow) string {
 }
 
 // edit_input is the element of a form that sets a field, which is from its
-// type. off is for one that is not being set.
-fn edit_input(field FieldRow, value string, off bool) string {
-	disabled := if off { ' disabled' } else { '' }
+// type.
+fn edit_input(field FieldRow, value string) string {
 	// It's by the name that sets it (see FieldRow.short_name).
 	name := esc(field.short_name())
 
 	return match field.type_name {
 		'heart' {
-			'<select name="${name}"${disabled}>
+			'<select name="${name}">
 <option value="true"${if value == 'true' { ' selected' } else { '' }}>true</option>
 <option value="false"${if value == 'true' { '' } else { ' selected' }}>false</option>
 </select>'
@@ -68,14 +85,13 @@ fn edit_input(field FieldRow, value string, off bool) string {
 		'textbox' {
 			// A tracklist has a line for each track.
 			if field.short_name() == 'tracklist' {
-				// It's as tall as its lines, so that each is beside the same
-				// line of what it is now, and the backdrop under it shows what
-				// differs (see edit_js). A browser drops the first line break
-				// of a textarea, so one is added for an empty line at the top.
-				rows := math.max(value.split_into_lines().len + 1, 8)
-				'<div class="lines-edit"><div class="backdrop" aria-hidden="true">${esc(value)}\n</div><textarea name="${name}" rows="${rows}" wrap="off" autocomplete="off" spellcheck="false"${disabled}>\n${esc(value)}</textarea></div>'
+				// The backdrop under it has its text, in color and with what
+				// differs from what it is now (see edit_js). A browser drops
+				// the first line break of a textarea, so one is added for an
+				// empty line at the top.
+				'<div class="lines-edit"><div class="backdrop" aria-hidden="true"><pre></pre></div><textarea name="${name}" wrap="off" autocomplete="off" spellcheck="false">\n${esc(value)}</textarea></div>'
 			} else {
-				'<textarea name="${name}" rows="3" autocomplete="off"${disabled}>${esc(value)}</textarea>'
+				'<textarea name="${name}" rows="3" autocomplete="off">${esc(value)}</textarea>'
 			}
 		}
 		'urls', 'labels', 'genres' {
@@ -86,17 +102,18 @@ fn edit_input(field FieldRow, value string, off bool) string {
 				'genres' { 'One genre per line' }
 				else { 'One label per line' }
 			}
-			'<textarea name="${name}" rows="${rows}" placeholder="${placeholder}" autocomplete="off" spellcheck="false"${disabled}>${esc(value)}</textarea>'
+			'<textarea name="${name}" rows="${rows}" placeholder="${placeholder}" autocomplete="off" spellcheck="false">${esc(value)}</textarea>'
 		}
 		'date' {
-			'<input type="text" name="${name}" value="${esc(value)}" placeholder="YYYY, YYYY-MM or YYYY-MM-DD" autocomplete="off"${disabled}>'
+			'<input type="text" name="${name}" value="${esc(value)}" placeholder="YYYY, YYYY-MM or YYYY-MM-DD" autocomplete="off">'
 		}
 		'cover' {
-			// The image that it would be set to is under it (see edit_js).
-			'<div class="cover-to"><input type="text" name="${name}" value="${esc(value)}" placeholder="An image (such as a JPEG, a PNG or a WebP): a file, or an address" autocomplete="off" spellcheck="false"${disabled}><img alt="" class="cover" hidden><span class="problem" hidden>It is not an image that can be read.</span></div>'
+			// The image that it would be set to is shown by the page (see
+			// edit_page).
+			'<input type="text" name="${name}" value="${esc(value)}" placeholder="A file or an address of an image" title="An image (such as a JPEG, a PNG or a WebP): a file, or an address" autocomplete="off" spellcheck="false">'
 		}
 		else {
-			'<input type="text" name="${name}" value="${esc(value)}" autocomplete="off"${disabled}>'
+			'<input type="text" name="${name}" value="${esc(value)}" autocomplete="off">'
 		}
 	}
 }
@@ -399,56 +416,6 @@ fn run_turnip(args []string) !string {
 	}
 
 	return output
-}
-
-// tracklist_html is the text of a tracklist with each part of a track in a
-// span of its class (tk-start and so on): the time with the number (start), the artist, the
-// version with its parentheses, the label without its square brackets and the
-// comment with its curly brackets. A line is written as format_track_line
-// does, and one that can't be read is as it is. A track whose number is in
-// loved ends with #love (tk-love). The numbers are padded as format_tracklist
-// does.
-fn tracklist_html(text string, loved map[int]bool) string {
-	mut lines := []string{}
-	mut number := 0
-	width := text.split_into_lines().filter(it.trim_space() != '').len.str().len
-	padded := has_estimates(text.split_into_lines().map(parse_track_line(it) or { TrackLine{} }))
-	for line in text.split_into_lines() {
-		if line.trim_space() == '' {
-			lines << ''
-			continue
-		}
-		number++
-		track := parse_track_line(line) or {
-			lines << esc(line)
-			continue
-		}
-		start := format_track_start(track, padded)
-		mut artist := escape_track_text(shown_track_name(track.artist))
-		if artist.starts_with('[') || (artist.len > 0 && artist[0].is_digit()) {
-			artist = '\\' + artist
-		}
-		mut title := escape_track_text(shown_track_name(track.title))
-		if title.len > 0 && title[title.len - 1] in [`)`, `]`, `}`] {
-			title = title[..title.len - 1] + '\\' + title[title.len - 1..]
-		}
-		mut html := '<span class="tk-start">${esc(start)}${pad_number(number, width)}.</span> <span class="tk-artist">${esc(artist)}</span> - ${esc(title)}'
-		if track.version.trim_space() != '' {
-			html += ' <span class="tk-version">(${esc(escape_brackets(track.version.trim_space(), '()'))})</span>'
-		}
-		if track.label.trim_space() != '' {
-			html += ' [<span class="tk-label">${esc(escape_brackets(track.label.trim_space(), '[]'))}</span>]'
-		}
-		if track.comment.trim_space() != '' {
-			html += ' <span class="tk-comment">{${esc(escape_brackets(track.comment.trim_space(), '{}'))}}</span>'
-		}
-		if loved[number] {
-			html += ' <span class="tk-love">#love</span>'
-		}
-		lines << html
-	}
-
-	return lines.join('\n')
 }
 
 // loved_tracks is the numbers of the tracks of the tracklist of a mix that are

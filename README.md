@@ -784,11 +784,16 @@ The `tracklist` of a mix is its tracks as text, one per line:
   track there already, when the old track is still in another line (it moved),
   or when the old artist or title is `ID`.
 
-On the edit page of a mix, the value now of its tracklist (which is only to
-read, beside the value to change it to) is in color: the time and the number,
-the artist, the version, the label and the comment. A track that is loved
-ends with `#love` there. That's only shown, and it isn't part of the text that
-is set.
+On the edit page of a mix, the tracklist is in color: the time (which is gray if
+it's estimated), the number, the artist, the version, the label and the comment.
+A line that can't be read, so that it can't be saved, is red. A track that is loved ends
+with `#love` there, which is only shown and isn't part of the text that is set.
+While it's edited, what differs from what it is now is highlighted, and under it
+are the tracks that changed, as they were and as they are now, with the ones that
+were added or removed. Clicking one goes to it. Each track is compared to the
+same one (by its name, or else its time) wherever it is, so adding one doesn't
+change the ones after it. "Show all lines" also lists the tracks that are the
+same, with their numbers before and after, to see if the tracks are lined up.
 
 Setting it replaces the tracks of the mix by writing its cue sheet, which is
 then read back (as setting a tag writes the file). A mix without a cue sheet
@@ -1250,23 +1255,32 @@ that the command can't.
 The ✏️ at the start of a row of any type opens a page with its fields. A field that is checked and has a
 value that is different from what it is now has a yellow border. The page is
 made from the `fields` table (see [Database](#database)): the fields are in the
-groups of their `group_name`, in the order of their `order_number`, and the
+order of their `order_number` (after the cover, the artist, the album artist, the title, the
+album, the grouping, the track and the disc of a mix, which are first), and the
 `type` of a field is what it is in the form (`textbox` is several lines, `heart`
-is true or false, `date` says how a date is written). The groups are so that
-it's clear what changes the files:
+is true or false, `date` says how a date is written). They are all in one form,
+and the description of a field (when the mouse is over its name) says if setting
+it changes any files:
 
-- "Audio file" (or "Audio files" for what has a name) has the fields that are
-  tags of the files, so setting them writes the files.
-- "Database only" has the ones that only exist in the database.
-- "Cue sheet" (or "Cue sheets" for a track) has what is written to the cue sheet
-  of the mix, or of each mix that has the track: the addresses of a mix, and
-  the labels and the addresses of a track.
-- "About the ..." has what can't be set, for reference, as it's listed.
+- What is a tag of the file (or of the files of its mixes) writes those files. It
+  has a ♪ after its name.
+- The addresses of a mix are written to its cue sheet, and the labels and the
+  addresses of a track to the cue sheet of each mix that has it.
+- The others only exist in the database. One that the file of a mix also has is
+  called what it is of the mix, such as "Mix title" beside "Title".
 
-Each field that can be set has its value now (which stays as it is, for
-reference), a checkbox and a value to change it to. Only the fields that are
-checked are set. The addresses (and the labels of a track) are a box with one on
-each line. The command is at the top of the page, and it changes as the
+The fields are on the left and the tracklist of a mix is beside them (or under
+them in a narrow window), with all of each shown. Under them is "Save", with how
+many changes there are and where the file goes.
+
+Each field that can be set has a checkbox and a value to change it to. Once that is
+different, an icon beside it shows what it was when the mouse is over it. Only the fields that are checked are
+set. Changing a value checks its field, which stays checked (even if the value is
+changed back) until it's unchecked, and that puts back the value it has now. The cover is shown at the top, and checking it shows what to set it to, with
+the new cover beside the current one. The track number and its total (and those of the disc) are on one line, as
+`3 / 12`. The addresses (and the labels of a track) are a box with one on
+each line. What can't be set is under "Details", and the ⓘ of the tracklist says how
+it's written. "Show command" at the top of the page shows the command that saving runs, which changes as the
 fields are checked and edited:
 
 ```text
@@ -1307,8 +1321,8 @@ turnip mixes "mix_artist LIKE '%Above%'" -set-album-artist='Above & Beyond'
 A query with no `WHERE` is `true`, and then the page warns in red that it
 will update all of that type.
 
-"Now" is the value that they all have, or how many different values there are
-(such as "7 different"), and what they don't all have of what can't be set isn't
+Under a field that they don't all have the same value of is how many different
+values there are (such as "7 different"), and what they don't all have of what can't be set isn't
 listed. A value to change to starts as the one that they all have, or empty. The
 rows are changed one at a time and it stops at the first that
 fails (see [Setting fields](#setting-fields)).
@@ -1320,32 +1334,27 @@ Fields of a mix can be set from its tracklist on
 [MixNerd](https://github.com/elliotchance/MixNerd) does. Which fields, and what
 they are set to, are the [settings](#turnip-settings). The site only answers a
 browser, so the page of the tracklist is sent to the app by a bookmark in your
-browser. The edit page of a mix has a "1001Tracklists"
-section with the steps:
+browser. The edit page of a mix has a button for it to the right of its title, and the ⓘ
+to the left of it has the steps:
 
 1. Drag "Send to turnip" to the bookmarks bar. This is only needed once (and
    again if the app is started at another address, or turnip has a new version
    of it).
-2. "Search 1001Tracklists for …" searches the site for the artist and title of
+2. "Search in 1001tracklists" searches the site for the artist and title of
    the mix, in the same tab. Open the tracklist of the mix there. A mix that has
    the address of its tracklist on the site (or its short link, such as
-   `https://1001.tl/1u7zqrvk`) in its `urls` has "Open the
-   tracklist of the mix" in place of the search, which goes straight to it.
+   `https://1001.tl/1u7zqrvk`) in its `urls` has "Open in
+   1001tracklists" in place of the search, which goes straight to it.
 3. On the tracklist, click the bookmark. It sends the whole page (as the
    browser has it) to the app. The page is for the mix that has its address in
    its `urls` (whatever was searched for), or else for the mix that was searched
    for, which is used once: a page that is sent without a search before it, for
    a tracklist that no mix has, isn't for any mix. The app reads
    the fields from it, and shows the edit page of the mix again with the fields
-   of the settings checked and filled in. Each track of the tracklist is on the
-   same line as the track that it is in the tracklist now (lined up as a
-   tracklist that is set is, see [Tracklist](#tracklist)), with empty lines
-   where a track now isn't in it (such as an intro or an announcement). A track
-   that isn't in the tracklist now takes the line of one that isn't in it, or
-   else moves the lines after it down.
+   of the settings checked and filled in.
 
 Searching leaves the edit page, so anything changed there that wasn't saved is
-lost (the page says so). Make any other changes after coming back from the
+lost (the button says so). Make any other changes after coming back from the
 tracklist. Nothing is changed until it's saved: then the page is kept as the
 `mix_page_cache` of the mix (the same as [`turnip import`](#turnip-import)
 does), and the tags of the audio file are written and it's synced, the same as
@@ -2198,8 +2207,8 @@ The `fields` table is the registry of every field of every type, which is what
 | `updatable`   | BOOLEAN | If it can be set. What is only read (such as `bit_rate`) can't be |
 | `id3_tag`     | VARCHAR | The frame of the ID3v2 tag that it's read from and written to, such as `TIT2`, or empty for one that isn't of the audio file |
 | `description` | VARCHAR | What the field is, in a sentence                         |
-| `group_name`  | VARCHAR | The group that it's in where it's edited in the app, such as `Audio file` or `Database only` |
-| `order_number` | INTEGER | Where it is where it's edited in the app: the fields of a group are in this order, and the groups are in the order of their first field |
+| `group_name`  | VARCHAR | The group that it's in, such as `Audio file` or `Database only` |
+| `order_number` | INTEGER | The order of the fields in the app, although the edit page of a mix has some of them first |
 
 `group_name` and `order_number` are only for the app. A command lists the fields
 in the order of their names.

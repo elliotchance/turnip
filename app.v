@@ -670,14 +670,6 @@ fn (mut app App) import_page(tabs Tabs, page string) Response {
 	for set in sets {
 		enabled[set.field] = set.value
 	}
-	// Each track is beside the one that it is now (see lined_up_tracklist).
-	if imported := enabled['tracklist'] {
-		if now, _ := mix_track_lines(app.db_path, id) {
-			if lines := parse_tracklist(imported) {
-				enabled['tracklist'] = lined_up_tracklist(lines, now)
-			}
-		}
-	}
 	// The page is kept as the mix's only when the edit page is saved (see
 	// save_edit), so a page that isn't saved changes nothing.
 	app.sent_pages[id] = page
@@ -1019,12 +1011,14 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 	bulk := target.is_bulk()
 	registry := find_fields(app.db_path, kind)
 
-	// The groups of the fields, in their order. A field that can be set is an
-	// element of the form, and one that can't is what it is, for reference.
-	head := '<div class="field head"><span class="label">Set</span><span class="now">Now</span><span class="to">Change to</span></div>'
-	mut groups := []string{}
-	for group in field_groups(registry) {
-		mut rows := []string{}
+	// The fields in their order, whatever their groups are. A field that can be
+	// set is an element of the form, and one that can't is what it is, for
+	// reference. The tracklist is beside the other fields, and what can't be
+	// set is under them.
+	mut rows := []string{}
+	mut tracks := ''
+	mut details := []string{}
+	for group in field_groups(registry).map(form_order(it)) {
 		for field in group {
 			name := field.column_name
 			// What they all have, or none if they differ.
@@ -1041,7 +1035,7 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 				} else {
 					kind.shown(name, Cell{ text: same })
 				}
-				rows << '<div class="field"><span class="label" title="${esc(field.description)}">${esc(field.label())}</span><span class="value">${esc(shown)}</span></div>'
+				details << '<div class="field"><span class="label" title="${esc(field.description)}">${esc(field.label())}</span><span class="value">${esc(shown)}</span></div>'
 				continue
 			}
 			// What is enabled is by the name that sets it.
@@ -1062,9 +1056,6 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 					'<i>empty</i>'
 				} else if field.type_name == 'cover' {
 					'<img src="/covers/${esc(current)}" alt="" class="cover">'
-				} else if short == 'tracklist' {
-					// Line by line, beside what it changes to (see edit_js).
-					'<pre class="lines" id="now-tracklist">${esc(current)}</pre>'
 				} else if field.type_name in ['urls', 'labels', 'genres'] {
 					// One per line, as they're edited.
 					current.split_into_lines().map(esc(it)).join('<br>')
@@ -1078,62 +1069,92 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 			// What a value is compared to, to show that it changes it. Without
 			// one (when they differ), any value changes it.
 			data_now := if _ := common { ' data-now="${esc(current)}"' } else { '' }
-			// A tracklist that isn't being changed is only shown, as wide as
-			// both and with each part of a track in its color (see edit_js).
-			read := if short == 'tracklist' && common != none {
-				'<pre class="lines read" title="The value now">${tracklist_html(current, loved_tracks(app.db_path, row['file_path'] or { '' }))}</pre>'
-			} else {
-				''
-			}
-			rows << '<div class="field${if short == 'tracklist' {
-				' tracklist${if !checked && read != '' { ' reading' } else { '' }}'
-			} else {
-				''
-			}}">
-<label title="${esc(field.description + tag)}"><input type="checkbox" name="set-${esc(short)}" data-field="${esc(short)}"${data_now}${if checked {
+			label := '<label title="${esc(field.description + tag + set_effect(kind, field))}"><input type="checkbox" name="set-${esc(short)}" data-field="${esc(short)}"${data_now}${if checked {
 				' checked'
 			} else {
 				''
-			}}> ${esc(field.label())}</label>
-${if short == 'tracklist' { '<div class="now" title="The value now">${now}</div>' } else { '<span class="now" title="The value now">${now}</span>' }}
-${edit_input(field, value, !checked)}
-${read}</div>'
-		}
-		if rows.len == 0 {
-			continue
-		}
-		edited := group.filter(it.is_edited())
-		about := if edited.len == 0 {
-			'These can not be changed here.'
-		} else if group[0].group_name == tracklist_group {
-			'One track per line, as <code>[HH:MM:SS] 1. Artist - Title (Version) [Label] {Comment}</code>, where the version, the label and the comment are each left out without one. The time is left out where it is not known, and it is then estimated. An estimated time is written <code>[~HH:MM:SS]</code>, and is estimated again when it is saved, so replace the <code>~</code> with a space for a time that is known. When any are estimated, the others are <code>[ HH:MM:SS]</code> to line up. The numbers are only to read it: the tracks are numbered from 1 in their order. Each line is compared to the same line of what it is now (but not its number), with what differs highlighted, and an empty line is nothing, so one can be added to line them up. A <code> - </code> in a name is written <code> \\- </code>, and a <code>\\</code> makes the character after it only that character. Setting it writes the cue sheet of the mix (a new one next to the file without one) and replaces its tracks.'
-		} else if group[0].group_name.starts_with(cue_group) {
-			if kind.name == 'mixes' {
-				'These are in the cue sheet of the mix, so setting them writes it (and it is read back). A mix without a cue sheet only has them in the turnip database.'
-			} else {
-				'These are in the cue sheet of each mix that has the track, so setting them writes those (and they are read back).'
+			}}> ${esc(form_label(field, registry))}${tag_mark(kind, field)}</label>'
+			input := edit_input(field, value)
+			if short == 'tracklist' {
+				loved := if common != none {
+					loved_tracks(app.db_path, row['file_path'] or { '' }).keys().map(it.str()).join(',')
+				} else {
+					''
+				}
+				differ := if common == none { '<span class="now">${now}</span>' } else { '' }
+				tracks = '<fieldset aria-label="Tracklist">
+<div class="field tracklist" data-loved="${loved}">
+<div class="title">${label}${differ}<span class="hint">[time] number. Artist - Title (Version) [Label] {Comment}</span>
+<details class="menu info"><summary title="How to write a tracklist" aria-label="How to write a tracklist">ⓘ</summary><div><p>One track per line, as <code>[HH:MM:SS] 1. Artist - Title (Version) [Label] {Comment}</code>, where the version, the label and the comment are each left out without one. The time is left out where it is not known, and it is then estimated. An estimated time is written <code>[~HH:MM:SS]</code>, and is estimated again when it is saved, so replace the <code>~</code> with a space for a time that is known. When any are estimated, the others are <code>[ HH:MM:SS]</code> to line up. The numbers are only to read it: the tracks are numbered from 1 in their order. Each track is compared to the one that it is now, wherever it is, with what differs highlighted (but not its number), and the changes are listed under it. An empty line is nothing. A <code> - </code> in a name is written <code> \\- </code>, and a <code>\\</code> makes the character after it only that character. Setting it writes the cue sheet of the mix (a new one next to the file without one) and replaces its tracks.</p></div></details></div>
+${input}
+<div class="changes" id="changes" hidden>
+<div class="title"><span class="about"></span><label title="Also the tracks that are the same, to see if the tracks are lined up"><input type="checkbox" id="all-lines"> Show all lines</label></div>
+<div class="list"></div>
+</div>
+</div>
+</fieldset>'
+				continue
 			}
-		} else if edited.any(it.id3_tag != '') {
-			if kind.name == 'mixes' {
-				'These are tags of the file, so setting them changes the file.'
-			} else {
-				'This is from the tags of the files of its mixes, so setting it changes those files.'
+			if field.type_name == 'cover' {
+				// What it is now, and the one that it would be set to beside it
+				// (see edit_js). What sets it, and which is which, are only
+				// shown while it's checked, but have their space the whole
+				// time so that nothing moves.
+				current_cover := if common != none && current == '' {
+					'<span class="none">No cover</span>'
+				} else {
+					now
+				}
+				rows << '<div class="field cover-field">
+${label}
+<div class="to">
+<div class="covers">
+<figure><div class="art">${current_cover}</div><figcaption>Current cover</figcaption></figure>
+<figure class="cover-new"><div class="art"><img alt="" class="cover" hidden><span class="none">Without an image, saving removes the cover</span><span class="problem" hidden>It is not an image that can be read.</span></div><figcaption>New cover</figcaption></figure>
+</div>
+${input}
+</div>
+</div>'
+				continue
 			}
-		} else {
-			'These only exist in the turnip database, so setting them does not change any file.'
+			// What it is now is shown by an icon beside it while it's changed to
+			// something else (see edit_js), which has its space the whole time
+			// so that nothing moves. Values that differ are always shown under
+			// it, as the element doesn't have them.
+			always := common == none
+			was := if always {
+				'<span class="now" title="The value now">${now}</span>'
+			} else {
+				'<span class="was" tabindex="0" aria-label="The value now">${was_icon}<span class="now">was: ${now}</span></span>'
+			}
+			html_row := '<div class="field">
+${label}
+<div class="to">${input}${was}</div>
+</div>'
+			// A number and its total are on one line, as "Track 3 / 12".
+			number := short.replace('_total', '_number')
+			if short.ends_with('_total') && rows.len > 0
+				&& rows.last().contains('data-field="${number}"') {
+				rows[rows.len - 1] = '<div class="pair">
+${rows.last()}
+<span class="slash">/</span>
+${html_row}
+</div>'
+			} else {
+				rows << html_row
+			}
 		}
-		groups << '<fieldset>
-<legend>${esc(group[0].group_name)}</legend>
-<p class="status">${about}</p>
-${if edited.len == 0 {
-			''
-		} else if group[0].group_name == tracklist_group {
-			head.replace('field head', 'field head tracklist')
-		} else {
-			head
-		}}
+	}
+	mut form_html := '<fieldset aria-label="Fields">
 ${rows.join('\n')}
 </fieldset>'
+	if details.len > 0 {
+		form_html += '
+<details class="details"><summary title="What can not be changed here">Details</summary>
+<fieldset aria-label="Details">
+${details.join('\n')}
+</fieldset>
+</details>'
 	}
 	status := if problem == '' { '' } else { '<pre class="problem">${esc(problem)}</pre>' }
 	base := shown_command(edit_command(app.db_path, kind, target, []))
@@ -1195,27 +1216,104 @@ ${rows.join('\n')}
 
 	return Response{
 		status: if problem == '' { '200 OK' } else { '400 Bad Request' }
-		body:   tabs.shell(if bulk { 'Bulk edit ${kind.name}' } else { 'Edit a ${kind.one}' }, '', '', '<div class="edit">
+		body:   tabs.shell(if bulk { 'Bulk edit ${kind.name}' } else { 'Edit a ${kind.one}' }, '', '', '<div class="edit editing">
+<div class="top">
 <h2>${name}</h2>
-${everything}
-<details class="command"><summary class="status">${about}</summary>
+<button type="button" class="plain" id="show-command" aria-expanded="false" aria-controls="command-section" title="Show the command that saving runs">Show command</button>
+${tracklists}
+</div>
+<div class="command" id="command-section" hidden>
+<p class="status">${about}</p>
 <pre class="command" id="command" data-base="${esc(base)}">${esc(base)}</pre>
-</details>
+</div>
+${everything}
 ${status}
 <form id="edit" method="post" action="/edit/${kind.name}">
 ${hidden}
 <input type="hidden" name="from" value="${esc(from)}">
-${tracklists}
-${groups.join('\n')}
+<div class="panes${if tracks == '' { '' } else { ' split' }}">
+<div class="fields">
+${form_html}
+</div>
+${tracks}
+</div>
+<div class="bar">
 ${organize_html}
 <div class="buttons">
+<span class="status" id="count"></span>
 <button type="submit" id="save">Save</button>
 <button class="plain" type="button" onclick="history.back()">Cancel</button>
 ${remove_button}
 </div>
+</div>
 </form>
 </div>
-<script>${edit_js}</script>')
+<script>${tracklist_js}${edit_js}</script>')
+	}
+}
+
+// was_icon is a clock, for the value that a field had before it was changed.
+const was_icon = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.5V8l2.4 1.6"/></svg>'
+
+// form_label is the label of a field on the edit page. A number that is on a
+// line with its total (such as file_track_number) is only what it's of, and the
+// total has none. A field of a mix that its file also has (such as mix_title)
+// says that it's of the mix, as they are both in the form.
+fn form_label(field FieldRow, registry []FieldRow) string {
+	label := field.label()
+	if label.ends_with(' number') {
+		return label.all_before_last(' number')
+	}
+	if label.ends_with(' total') {
+		return ''
+	}
+	if registry.any(it.is_edited() && it.column_name != field.column_name
+		&& it.column_name == file_prefix + field.short_name())
+	{
+		return 'Mix ${label.to_lower()}'
+	}
+
+	return label
+}
+
+// tag_mark is after the label of a field that is a tag of the audio file (or of
+// the files of its mixes), as setting it changes the file. A total is on the
+// line of its number, which has it.
+fn tag_mark(kind Kind, field FieldRow) string {
+	if field.id3_tag == '' || field.short_name().ends_with('_total') {
+		return ''
+	}
+	about := if kind.name == 'mixes' {
+		'The ${field.id3_tag} tag of the audio file, which is changed by setting this'
+	} else {
+		'The ${field.id3_tag} tag of the audio files of its mixes, which are changed by setting this'
+	}
+
+	return ' <span class="tag" title="${esc(about)}">♪</span>'
+}
+
+// set_effect is what setting a field changes other than the database, to end
+// its description on the edit page.
+fn set_effect(kind Kind, field FieldRow) string {
+	mix := kind.name == 'mixes'
+
+	return if field.short_name() in kind.cue_fields() {
+		if mix {
+			' Setting it writes the cue sheet of the mix, if it has one.'
+		} else {
+			' Setting it writes the cue sheet of each mix that has the track.'
+		}
+	} else if field.id3_tag != '' {
+		if mix {
+			' Setting it changes the file.'
+		} else {
+			' Setting it changes the files of its mixes.'
+		}
+	} else if mix {
+		// The description says so.
+		''
+	} else {
+		' Setting it does not change any file.'
 	}
 }
 
@@ -1351,7 +1449,7 @@ fn organize_section(db_path string, kind Kind, checked bool, paths string) strin
 		} else {
 			''
 		}}> Move the ${files} to where ${if kind.name == 'mixes' { 'it goes' } else { 'they go' }} in the root directory after saving</label>
-<p class="status">Where each goes is from the root directory and the file name in the <a href="/settings">settings</a>, as <code>turnip organize</code> does, with the cue sheet. Saving fails if a file can not be moved, after it was changed.</p>
+<details class="help"><summary title="About organizing" aria-label="About organizing">ⓘ</summary><p class="status">Where each goes is from the root directory and the file name in the <a href="/settings">settings</a>, as <code>turnip organize</code> does, with the cue sheet. Saving fails if a file can not be moved, after it was changed.</p></details>
 ${paths}
 </fieldset>'
 	}
@@ -1400,38 +1498,249 @@ fn path_diff_html(from string, to string) string {
 	return shown
 }
 
-// tracklists_section is the part of the edit page of a mix that sets its title
-// from its tracklist on 1001Tracklists, which turnip can't read itself.
+// tracklists_section is beside the title of the edit page of a mix: a button
+// that goes to its tracklist on 1001Tracklists (or searches for it), which
+// turnip can't read itself, and how to set up what sends it back.
 fn tracklists_section(tabs Tabs, mix map[string]string, from string) string {
-	terms := search_terms(mix)
 	find := '/mixes/${mix['id']}/find' + if from == '' {
 		''
 	} else {
 		'?from=${urllib.query_escape(from)}'
 	}
-
-	return '<fieldset class="tracklists">
-<legend>1001Tracklists</legend>
-<p class="status">Fields can be set from the tracklist of the mix on 1001Tracklists, which are chosen in the <a href="/settings">settings</a>. The site only answers a browser, so what is on the page of the tracklist is sent back here with a bookmark. Do this first: searching leaves this page, so anything changed here that is not saved is lost. Make any other changes after coming back from the tracklist.</p>
-<ol>
-<li>Drag <a class="bookmarklet" href="${esc(tabs.bookmarklet())}" title="Drag this to the bookmarks bar" onclick="alert(&#34;Drag this to the bookmarks bar.&#34;); return false">Send to turnip</a> to the bookmarks bar. This is only needed once (and again if the app is started at another address).</li>
-<li>${if address := mix_tracklist_url(mix) {
-		'<a href="${esc(find)}">Open the tracklist of the mix</a> on 1001Tracklists (<code>${esc(address)}</code>).'
+	label, about := if address := mix_tracklist_url(mix) {
+		'Open in 1001tracklists', address
 	} else {
-		'<a href="${esc(find)}">Search 1001Tracklists for <b>${esc(terms)}</b></a>, and open the tracklist of the mix there.'
-	}}</li>
-<li>On the tracklist, click the <b>Send to turnip</b> bookmark. It comes back here with the fields of the settings checked and filled in, to check and save.</li>
+		'Search in 1001tracklists', 'Search for ${search_terms(mix)}'
+	}
+
+	return '<div class="tracklists">
+<details class="menu info"><summary title="How to set this up" aria-label="How to set this up">ⓘ</summary>
+<div>
+<p>The fields of a mix can be filled in from its tracklist on 1001Tracklists. The site only answers a browser, so a bookmark sends the page of the tracklist back here.</p>
+<p><b>First time setup</b></p>
+<p>Drag <a class="bookmarklet" href="${esc(tabs.bookmarklet())}" title="Drag this to the bookmarks bar" onclick="alert(&#34;Drag this to the bookmarks bar.&#34;); return false">Send to turnip</a> to the bookmarks bar. This is only needed once (and again if the app is started at another address). Which fields are filled in is in the <a href="/settings">settings</a>.</p>
+<p><b>For each mix</b></p>
+<ol>
+<li>Click <b>${label}</b>, and open the tracklist of the mix there if it was a search. Do this first: it leaves this page, so anything changed here that is not saved is lost.</li>
+<li>On the tracklist, click the <b>Send to turnip</b> bookmark. It comes back here with the fields checked and filled in, to check and save.</li>
 </ol>
-</fieldset>'
+</div>
+</details>
+<a class="button plain" href="${esc(find)}" title="${esc(about)}. Anything changed here that is not saved is lost.">${label}</a>
+</div>'
 }
 
 // once_js only sends the organize form once (such as with a double click),
 // until it's gone back to, as edit_js does for the edit page.
 const once_js = '(function () { var form = document.getElementById("organize-form"); var save = document.getElementById("save"); var sent = false; form.addEventListener("submit", function (event) { if (sent) { event.preventDefault(); return; } sent = true; setTimeout(function () { if (save) save.disabled = true; }); }); window.addEventListener("pageshow", function () { sent = false; if (save) save.disabled = false; }); })();'
 
-// edit_js keeps the edit page as its checkboxes are: a field can only be
-// changed when it's checked, the command has the fields that are checked, and
-// there is nothing to save without any. It quotes a value the same as
+// tracklist_js reads the text of a tracklist as parse_track_line does, and
+// finds which of its tracks are the same ones as in another. It doesn't use the
+// page, so that it can be tested without one.
+const tracklist_js = r'
+// trackParts is the time of a line of a tracklist (with the spaces after it),
+// its number and the rest.
+function trackParts(line) {
+	var parts = /^(\s*(?:\[\s*~?\s*[0-9:]+\s*\]\s*)?)([0-9]+\.\s*)?([\s\S]*)$/.exec(line);
+	return [parts[1], parts[2] || "", parts[3]];
+}
+// trackKey is what a line is when it is saved: without its number (as the
+// tracks are numbered in their order) or the spaces around its parts.
+function trackKey(line) {
+	var parts = trackParts(line);
+	return parts[0].replace(/\s/g, "") + " " + parts[2].trim();
+}
+// trackLines is what a tracklist is when it is saved, where an empty line is
+// nothing.
+function trackLines(text) {
+	return text.split("\n").filter(function (line) { return line.trim() !== ""; }).map(trackKey).join("\n");
+}
+// trackSpans is the whole of a line in parts of what each is: time (or
+// estimated, if it is one), number, artist, version, label, comment, or "" for
+// the rest. A line that can not be read is all of it invalid.
+function trackSpans(text) {
+	if (text.trim() === "") return [["", text]];
+	var invalid = [["invalid", text]];
+	// A tab is a space.
+	var line = text.replace(/\t/g, " ");
+	var parts = trackParts(line);
+	var from = parts[0].length + parts[1].length;
+	var time = parts[0].trimEnd();
+	var estimated = time.indexOf("~") >= 0;
+	if (time !== "" && !/^[0-9]+(:[0-5][0-9]){1,2}$/.test(time.replace(/[\[\]~\s]/g, ""))) return invalid;
+	// A backslash makes the character after it only a character.
+	var escaped = [];
+	for (var e = from; e < line.length; e++) {
+		if (line[e] === "\\" && e + 1 < line.length) {
+			escaped[e] = escaped[e + 1] = true;
+			e++;
+		}
+	}
+	function is(i, c) { return line[i] === c && !escaped[i]; }
+	var dash = -1;
+	for (var i = from; i < line.length - 2 && dash < 0; i++) {
+		if (is(i, " ") && is(i + 1, "-") && is(i + 2, " ")) dash = i;
+	}
+	if (dash < 0 || line.slice(from, dash).trim() === "" || line.slice(dash + 3).trim() === "") return invalid;
+	var titleAt = dash + 3;
+	while (is(titleAt, " ")) titleAt++;
+	var end = line.length;
+	var found = [];
+	function trimEnd() { while (end > titleAt && is(end - 1, " ")) end--; }
+	// take finds the brackets at the end, which is false if they have no pair.
+	function take(open, close, name) {
+		var depth = 0;
+		for (var i = end - 1; i >= titleAt; i--) {
+			if (is(i, close)) depth++;
+			else if (is(i, open) && --depth === 0) {
+				// Only brackets is a title.
+				if (line.slice(titleAt, i).trim() === "") return true;
+				found.unshift([i, end, name]);
+				end = i;
+				trimEnd();
+				return true;
+			}
+		}
+		return false;
+	}
+	trimEnd();
+	var label = false;
+	var comment = false;
+	while (true) {
+		if (!comment && is(end - 1, "}")) {
+			if (!take("{", "}", "comment")) return invalid;
+			comment = true;
+		} else if (!label && is(end - 1, "]")) {
+			if (!take("[", "]", "label")) return invalid;
+			label = true;
+		} else break;
+	}
+	if (is(end - 1, ")") && !take("(", ")", "version")) return invalid;
+	found.unshift(
+		[0, time.length, estimated ? "estimated" : "time"],
+		[parts[0].length, parts[0].length + parts[1].trimEnd().length, "number"],
+		[from, dash, "artist"]
+	);
+	var spans = [];
+	var at = 0;
+	found.forEach(function (part) {
+		if (part[0] > at) spans.push(["", text.slice(at, part[0])]);
+		if (part[1] > part[0]) spans.push([part[2], text.slice(part[0], part[1])]);
+		at = part[1];
+	});
+	if (at < text.length) spans.push(["", text.slice(at)]);
+	return spans;
+}
+// longest is the pairs (of indexes) of two lists that are in the same order in
+// both and have the highest total score, where a pair that scores 0 is not one.
+function longest(a, b, score) {
+	var best = [];
+	for (var i = 0; i <= a.length; i++) {
+		best.push(new Array(b.length + 1).fill(0));
+		for (var j = 1; i > 0 && j <= b.length; j++) {
+			var s = score(a[i - 1], b[j - 1]);
+			best[i][j] = Math.max(best[i - 1][j], best[i][j - 1], s > 0 ? best[i - 1][j - 1] + s : 0);
+		}
+	}
+	var pairs = [];
+	i = a.length;
+	j = b.length;
+	while (i > 0 && j > 0) {
+		if (best[i][j] === best[i - 1][j]) i--;
+		else if (best[i][j] === best[i][j - 1]) j--;
+		else pairs.unshift([--i, --j]);
+	}
+	return pairs;
+}
+// textMarks is where each of two texts has what the other does not, by words.
+function textMarks(was, now) {
+	function words(text) { return text.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]/gu) || []; }
+	var a = words(was);
+	var b = words(now);
+	var pairs = longest(a, b, function (x, y) { return x === y ? (/[\p{L}\p{N}]/u.test(x) ? 4 : 1) : 0; });
+	function marks(list, side) {
+		var same = new Set(pairs.map(function (pair) { return pair[side]; }));
+		var found = [];
+		var at = 0;
+		list.forEach(function (word, i) {
+			var last = found[found.length - 1];
+			if (!same.has(i)) {
+				if (last && last[1] === at) last[1] = at + word.length;
+				else found.push([at, at + word.length]);
+			}
+			at += word.length;
+		});
+		return found;
+	}
+	return [marks(a, 0), marks(b, 1)];
+}
+// lineMarks is where each of two lines of tracks differs, but for the numbers.
+function lineMarks(was, now) {
+	var a = trackParts(was);
+	var b = trackParts(now);
+	var rest = textMarks(a[2].trimEnd(), b[2].trimEnd());
+	function moved(marks, parts) {
+		var by = parts[0].length + parts[1].length;
+		return marks.map(function (mark) { return [mark[0] + by, mark[1] + by]; });
+	}
+	function time(parts) {
+		var text = parts[0].trimEnd();
+		return text === "" || a[0].replace(/\s/g, "") === b[0].replace(/\s/g, "") ? [] : [[0, text.length]];
+	}
+	return [time(a).concat(moved(rest[0], a)), time(b).concat(moved(rest[1], b))];
+}
+// pairTracks is every track of a tracklist as it was and as it is now, in their
+// order. A track is the same one if it has the same name, or else about the
+// same name or the same time, or it takes the place of the ones that are gone.
+function pairTracks(was, now) {
+	function tracks(text) {
+		var number = 0;
+		return text.split("\n").map(function (line, i) {
+			if (line.trim() === "") return null;
+			var parts = trackParts(line);
+			var time = parts[0].replace(/[^0-9:]/g, "");
+			return {
+				text: line, line: i, number: ++number, key: trackKey(line), rest: parts[2].trim(),
+				words: new Set(parts[2].toLowerCase().match(/[\p{L}\p{N}]+/gu) || []),
+				time: time === "" ? null : time.split(":").reduce(function (sum, part) { return sum * 60 + Number(part); }, 0)
+			};
+		}).filter(Boolean);
+	}
+	function score(a, b) {
+		if (a.key === b.key) return 4;
+		if (a.rest === b.rest) return 3;
+		var both = 0;
+		a.words.forEach(function (word) { if (b.words.has(word)) both++; });
+		var alike = a.words.size + b.words.size === 0 ? 0 : 2 * both / (a.words.size + b.words.size);
+		if (alike >= 0.5) return 1 + alike;
+		return a.time !== null && b.time !== null && Math.abs(a.time - b.time) <= 30 ? 0.5 + alike : 0;
+	}
+	var a = tracks(was);
+	var b = tracks(now);
+	var found = [];
+	function add(x, y) {
+		if (!x || !y) {
+			found.push({ kind: x ? "removed" : "added", was: x, now: y, same: false, wasMarks: [], nowMarks: y ? [[0, y.text.length]] : [] });
+			return;
+		}
+		var marks = x.key === y.key ? [[], []] : lineMarks(x.text, y.text);
+		found.push({ kind: x.key === y.key ? "same" : "changed", was: x, now: y, same: x.rest === y.rest, wasMarks: marks[0], nowMarks: marks[1] });
+	}
+	var i = 0;
+	var j = 0;
+	longest(a, b, score).concat([[a.length, b.length]]).forEach(function (pair) {
+		var together = pair[0] - i === pair[1] - j;
+		while (i < pair[0]) add(a[i++], together ? b[j++] : null);
+		while (j < pair[1]) add(null, b[j++]);
+		if (i < a.length && j < b.length) add(a[i++], b[j++]);
+	});
+	return found;
+}
+'
+
+// edit_js keeps the edit page as its checkboxes are: changing a field checks it,
+// unchecking it puts back what it is now, the command has the fields that are
+// checked, and there is nothing to save without any. It quotes a value the same as
 // shell_quote.
 const edit_js = r'
 (function () {
@@ -1443,6 +1752,14 @@ const edit_js = r'
 		if (value.indexOf(quote) >= 0 && !/["$`\\!]/.test(value)) return "\"" + value + "\"";
 		return quote + value.split(quote).join(quote + "\\" + quote + quote) + quote;
 	}
+	// The command is only shown, under the title, once it is asked for.
+	var showCommand = document.getElementById("show-command");
+	showCommand.addEventListener("click", function () {
+		var section = document.getElementById("command-section");
+		section.hidden = !section.hidden;
+		showCommand.setAttribute("aria-expanded", String(!section.hidden));
+		showCommand.textContent = section.hidden ? "Show command" : "Hide command";
+	});
 	// Removing is a button of its own, which asks first.
 	var remove = document.getElementById("remove");
 	var save = document.getElementById("save");
@@ -1462,116 +1779,164 @@ const edit_js = r'
 		if (input.tagName === "SELECT" && now === "") now = "false";
 		return value !== now;
 	}
+	// original is the value of a field that is not changed. A cover has none, as
+	// it is set to an image and not to the ID that it has, nor do the values
+	// that differ.
+	function original(box, input) {
+		var now = input.closest(".cover-field") ? "" : (box.dataset.now || "").replace(/\r/g, "");
+		return input.tagName === "SELECT" && now === "" ? "false" : now;
+	}
+	// Changing a field checks it, and only unchecking it stops it from being
+	// set, which also puts back what it was. This is before what else listens
+	// to the form, which is of what is checked.
+	form.addEventListener("input", function (event) {
+		var target = event.target;
+		if (target.dataset.field !== undefined) {
+			var input = form.elements[target.dataset.field];
+			if (!target.checked) input.value = original(target, input);
+			// What sets a cover is only shown once it is checked.
+			else if (input.closest(".cover-field")) input.focus();
+			return;
+		}
+		var box = target.name ? form.elements["set-" + target.name] : null;
+		if (box) box.checked = true;
+	});
 	function update() {
 		var text = command.dataset.base;
 		var any = false;
-		var removing = false;
+		var count = 0;
 		form.querySelectorAll("[data-field]").forEach(function (box) {
 			var input = form.elements[box.dataset.field];
-			box.disabled = removing;
-			input.disabled = removing || !box.checked;
 			// A value that changes the field (see changes) is marked.
-			input.classList.toggle("changed", !input.disabled && changes(box, input));
-			if (box.dataset.field === "tracklist") {
-				showLines(box, input);
-				// It is only shown while it is not being changed.
-				var field = input.closest(".field");
-				if (field.querySelector(".read")) {
-					var reading = input.disabled;
-					field.classList.toggle("reading", reading);
-					var head = field.parentNode.querySelector(".field.head.tracklist");
-					if (head) head.classList.toggle("reading", reading);
-				}
-			}
-			if (box.checked && !removing) {
+			var changed = box.checked && changes(box, input);
+			input.classList.toggle("changed", changed);
+			input.closest(".field").classList.toggle("differs", changed);
+			if (changed) count++;
+			if (box.dataset.field === "tracklist") showLines(box, input);
+			if (box.checked) {
 				any = true;
 				text += " -set-" + box.dataset.field + "=" + shellQuote(input.value);
 			}
 		});
 		var organize = document.getElementById("organize");
-		if (organize && organize.checked && !organize.disabled && !removing) text += " --organize";
+		if (organize && organize.checked && !organize.disabled) text += " --organize";
 		showPath();
 		command.textContent = text;
 		save.disabled = !any;
+		document.getElementById("count").textContent = count === 0 ? "No changes" : count + (count === 1 ? " change" : " changes");
 	}
-	// trackParts is the time of a line of a tracklist (with the spaces
-	// after it), its number and the rest, as parse_track_line reads them.
-	function trackParts(line) {
-		var parts = /^(\s*(?:\[[~ ]?[0-9:]+\]\s*)?)([0-9]+\.\s*)?([\s\S]*)$/.exec(line);
-		return [parts[1], parts[2] || "", parts[3]];
-	}
-	// trackLines is what a tracklist is when it is saved: its lines that are
-	// not empty, without their numbers (as the tracks are numbered in their
-	// order) or the spaces around them.
-	function trackLines(text) {
-		return text.split("\n").filter(function (line) {
-			return line.trim() !== "";
-		}).map(function (line) {
-			var parts = trackParts(line.trim());
-			return parts[0].trim() + " " + parts[2].trim();
-		}).join("\n");
-	}
-	// A tracklist is compared line by line to what it is now, which is beside
-	// it. What differs on a line (from the first character that is not the
-	// same to the last, of the time and of what is after the number) is
-	// highlighted on the backdrop under the textarea, as are the lines after
-	// the end of it. The number of a track is not, as the tracks are numbered
-	// in their order when it is saved. An empty line is nothing when it is
-	// saved, so one can be added to line up the tracks of both.
-	function showLines(box, input) {
-		var edit = input.parentNode;
-		var backdrop = edit.querySelector(".backdrop");
-		var shown = document.getElementById("now-tracklist");
-		var value = input.value.replace(/\r/g, "");
-		var before = box.dataset.now === undefined ? null : box.dataset.now.replace(/\r/g, "").split("\n");
-		var lines = value.split("\n");
-		input.rows = Math.max(lines.length, before ? before.length : 0, 7) + 1;
-		backdrop.textContent = "";
-		function add(text, marked) {
-			if (text === "") return;
-			if (marked) {
-				var mark = document.createElement("mark");
-				mark.textContent = text;
-				backdrop.appendChild(mark);
-			} else {
-				backdrop.appendChild(document.createTextNode(text));
+	// The tracklist is drawn by the backdrop under its textarea, with each part
+	// of a track in its color and what differs from the same track now (see
+	// pairTracks) highlighted. What differs is also listed under it.
+	function draw(parent, line, marks) {
+		var at = 0;
+		trackSpans(line).forEach(function (span) {
+			var element = parent;
+			if (span[0]) {
+				element = document.createElement("span");
+				element.className = "tk-" + span[0];
+				parent.appendChild(element);
 			}
-		}
-		function addDiff(text, was) {
-			var chars = Array.from(text);
-			var old = Array.from(was);
-			var start = 0;
-			while (start < chars.length && start < old.length && chars[start] === old[start]) start++;
-			var end = 0;
-			while (end < chars.length - start && end < old.length - start && chars[chars.length - 1 - end] === old[old.length - 1 - end]) end++;
-			add(chars.slice(0, start).join(""), false);
-			add(chars.slice(start, chars.length - end).join(""), true);
-			add(chars.slice(chars.length - end).join(""), false);
-		}
-		lines.forEach(function (line, i) {
-			if (i > 0) add("\n", false);
-			if (input.disabled || before === null) return add(line, false);
-			if (i >= before.length) return add(line, line.trim() !== "");
-			var parts = trackParts(line);
-			var oldParts = trackParts(before[i]);
-			addDiff(parts[0], oldParts[0]);
-			add(parts[1], false);
-			addDiff(parts[2], oldParts[2]);
+			var end = at + span[1].length;
+			marks.concat([[line.length, line.length]]).forEach(function (mark) {
+				var from = Math.max(at, Math.min(mark[0], end));
+				var to = Math.max(from, Math.min(mark[1], end));
+				if (from > at) element.appendChild(document.createTextNode(line.slice(at, from)));
+				if (to > from) {
+					var shown = document.createElement("mark");
+					shown.textContent = line.slice(from, to);
+					element.appendChild(shown);
+				}
+				at = to;
+			});
 		});
-		// The last line is shown even when it is empty.
-		add("\n", false);
-		backdrop.scrollLeft = input.scrollLeft;
-		if (!edit.dataset.scrolls) {
-			// Both scroll sideways together, and the backdrop with them.
-			edit.dataset.scrolls = "true";
-			input.addEventListener("scroll", function () {
-				backdrop.scrollLeft = input.scrollLeft;
-				if (shown) shown.scrollLeft = input.scrollLeft;
+	}
+	function showLines(box, input) {
+		var field = input.closest(".field");
+		var backdrop = field.querySelector(".backdrop pre");
+		var changes = document.getElementById("changes");
+		var all = document.getElementById("all-lines").checked;
+		var loved = field.dataset.loved.split(",");
+		var value = input.value.replace(/\r/g, "");
+		var compared = box.checked && box.dataset.now !== undefined;
+		var pairs = pairTracks((box.dataset.now === undefined ? value : box.dataset.now).replace(/\r/g, ""), value);
+		var of = {};
+		pairs.forEach(function (pair) { if (pair.now) of[pair.now.line] = pair; });
+		backdrop.textContent = "";
+		value.split("\n").forEach(function (line, i) {
+			var pair = of[i];
+			draw(backdrop, line, compared && pair ? pair.nowMarks : []);
+			if (pair && pair.was && pair.same && loved.indexOf(String(pair.was.number)) >= 0) {
+				var love = document.createElement("span");
+				love.className = "tk-love";
+				love.textContent = " #love";
+				// The red of a line that can not be read is as wide as the editor.
+				var last = backdrop.lastChild;
+				(last && last.className === "tk-invalid" ? last : backdrop).appendChild(love);
+			}
+			backdrop.appendChild(document.createTextNode("\n"));
+		});
+		scrollLines(input, backdrop);
+
+		changes.hidden = !compared;
+		if (!compared) return;
+		var count = pairs.filter(function (pair) { return pair.kind !== "same"; }).length;
+		changes.querySelector(".about").textContent = count === 0 ? "No tracks changed" : count + (count === 1 ? " track changed" : " tracks changed");
+		var list = changes.querySelector(".list");
+		list.textContent = "";
+		function row(kind, was, now, track, marks) {
+			var made = document.createElement("div");
+			made.className = "row is-" + kind;
+			[was ? was.number : "", now ? now.number : "", kind === "same" ? "" : kind].forEach(function (text) {
+				var cell = document.createElement("span");
+				cell.className = "at";
+				cell.textContent = text;
+				made.appendChild(cell);
 			});
-			if (shown) shown.addEventListener("scroll", function () {
-				input.scrollLeft = shown.scrollLeft;
-			});
+			var text = document.createElement("span");
+			text.className = "text";
+			draw(text, track.text, marks);
+			made.appendChild(text);
+			if (now) {
+				made.dataset.line = now.line;
+				made.title = "Go to the track";
+			}
+			list.appendChild(made);
 		}
+		pairs.forEach(function (pair) {
+			if (pair.kind === "same") {
+				if (all) row("same", pair.was, pair.now, pair.now, []);
+			} else if (pair.kind === "changed") {
+				row("was", pair.was, null, pair.was, pair.wasMarks);
+				row("now", null, pair.now, pair.now, pair.nowMarks);
+			} else {
+				row(pair.kind, pair.was, pair.now, pair.now || pair.was, []);
+			}
+		});
+		list.hidden = list.children.length === 0;
+	}
+	// The backdrop is moved as the textarea scrolls.
+	function scrollLines(input, backdrop) {
+		backdrop.style.transform = "translate(" + -input.scrollLeft + "px, " + -input.scrollTop + "px)";
+	}
+	var lines = form.querySelector(".lines-edit textarea");
+	if (lines) {
+		lines.addEventListener("scroll", function () {
+			scrollLines(lines, form.querySelector(".backdrop pre"));
+		});
+		document.getElementById("changes").addEventListener("click", function (event) {
+			var row = event.target.closest(".row[data-line]");
+			if (!row || String(getSelection()) !== "") return;
+			var before = lines.value.split("\n").slice(0, Number(row.dataset.line));
+			var start = before.join("\n").length + (before.length > 0 ? 1 : 0);
+			var end = lines.value.indexOf("\n", start);
+			lines.focus({ preventScroll: true });
+			lines.setSelectionRange(start, end < 0 ? lines.value.length : end);
+			lines.scrollLeft = 0;
+			// The page is what scrolls, as all of the lines are shown.
+			var top = lines.getBoundingClientRect().top + before.length * parseFloat(getComputedStyle(lines).lineHeight);
+			window.scrollBy({ top: top - window.innerHeight / 2 });
+		});
 	}
 	// Where the file would be moved to is of the fields that are checked, a
 	// moment after they change (see path_section).
@@ -1628,18 +1993,20 @@ const edit_js = r'
 	}
 	// The image that the cover would be set to, which is read by the app as
 	// it would be when it is saved, as it is typed or filled in.
-	var coverInput = form.querySelector(".cover-to input");
-	var coverImage = form.querySelector(".cover-to img");
-	var coverProblem = form.querySelector(".cover-to .problem");
+	var coverInput = form.querySelector(".cover-field input[type=text]");
+	var coverImage = form.querySelector(".cover-new img");
+	var coverNone = form.querySelector(".cover-new .none");
+	var coverProblem = form.querySelector(".cover-new .problem");
 	var coverTimer = null;
 	var coverShown = null;
 	function showCover() {
 		if (!coverInput) return;
-		var source = coverInput.disabled ? "" : coverInput.value.trim();
+		var source = coverInput.value.trim();
 		if (source === coverShown) return;
 		coverShown = source;
 		clearTimeout(coverTimer);
 		coverProblem.hidden = true;
+		coverNone.hidden = source !== "";
 		if (source === "") {
 			coverImage.hidden = true;
 			coverImage.removeAttribute("src");
@@ -1699,7 +2066,7 @@ fn (mut app App) save_edit(tabs Tabs, kind Kind, form urllib.Values) Response {
 	from := form.get('from') or { '' }
 	mut enabled := map[string]string{}
 	mut sets := []SetArg{}
-	for field in edit_fields(find_fields(app.db_path, kind)) {
+	for field in form_order(edit_fields(find_fields(app.db_path, kind))) {
 		// A field is in the form by the name that sets it.
 		name := field.short_name()
 		if _ := form.get('set-${name}') {
@@ -2822,9 +3189,12 @@ const app_css = '
 	--stripe: #f4f1eb;
 	--hover: #eadcf3;
 	--problem: #b3261e;
+	--track-artist: #6d4a9c;
+	--track-version: #2f6f8f;
 	--track-label: #1e6b2c;
 	--track-comment: #c2620a;
 	--track-love: #c62828;
+	--track-invalid: rgba(229, 57, 53, 0.22);
 }
 @media (prefers-color-scheme: dark) {
 	:root {
@@ -2837,9 +3207,12 @@ const app_css = '
 		--stripe: #1d1c21;
 		--hover: #352a42;
 		--problem: #f2b8b5;
+		--track-artist: #c3a6e6;
+		--track-version: #7fb2cc;
 		--track-label: #4f9a5c;
 		--track-comment: #f0954a;
 		--track-love: #ef5350;
+		--track-invalid: rgba(229, 57, 53, 0.35);
 	}
 }
 * { box-sizing: border-box; }
@@ -2879,43 +3252,148 @@ nav a {
 }
 nav a:hover { color: var(--fg); }
 nav a.settings { margin-left: auto; }
-/* A tracklist is beside what it is now, a line of one beside the same line
-   of the other. What it changes to is drawn by the backdrop under it, which
-   highlights what differs (see edit_js). */
-.edit fieldset:has(.field.tracklist) { min-width: 0; }
-.edit .field.tracklist { align-items: flex-start; }
-.edit .field.tracklist label { padding-top: 9px; }
-.edit .field.tracklist .now, .edit .field.head.tracklist .now, .edit .field.tracklist .lines-edit { flex: 1 1 0; width: auto; min-width: 0; }
-.edit .field.tracklist pre.lines, .edit .field.tracklist .lines-edit textarea, .edit .field.tracklist .lines-edit .backdrop {
+/* On the page that changes fields, the fields are beside the tracklist, over
+   what saves them. All of each is shown, so only the page scrolls. */
+body:has(.editing) header { padding-bottom: 0; }
+body:has(.editing) nav { margin-bottom: 0; border-bottom: 0; }
+main:has(.editing) { padding: 0; overflow: visible; }
+.edit.editing { margin: 0; padding-top: 10px; }
+.edit.editing .top { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 24px 10px; }
+.edit.editing .top h2 { flex: 1 1 260px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.edit.editing .tracklists { flex: none; display: flex; align-items: center; gap: 4px; }
+.edit.editing .top > button, .edit.editing .tracklists a.button { flex: none; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+.edit.editing .info > summary { padding: 4px 6px; cursor: pointer; }
+.edit.editing .info { position: static; }
+.edit.editing .info > div { left: auto; right: 0; margin-top: 4px; box-sizing: border-box; width: min(520px, calc(100vw - 48px)); padding: 4px 16px; font-size: 13px; line-height: 1.6; }
+.edit.editing .info p { margin: 8px 0; }
+.edit.editing > .problem, .edit.editing > .command { margin: 6px 24px 10px; }
+.edit.editing > .command .status { margin: 0; }
+.edit.editing > .command pre { margin: 6px 0 10px; }
+.edit.editing form#edit { gap: 0; margin: 0; }
+.edit.editing .panes { padding: 0 24px 12px; border-top: 1px solid var(--line); }
+.edit.editing .panes.split { display: grid; grid-template-columns: minmax(360px, 460px) minmax(0, 1fr); gap: 20px; }
+.edit.editing fieldset { position: relative; gap: 6px; padding: 4px 0 8px; border: 0; border-radius: 0; min-width: 0; }
+.edit.editing legend { padding: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.edit.editing .fields fieldset { margin-top: 6px; }
+.edit.editing .title .info > summary { padding: 0; }
+.edit.editing details.help > summary { position: absolute; top: 0; right: 0; padding: 0 4px; list-style: none; color: var(--muted); cursor: pointer; }
+.edit.editing details.help > summary::-webkit-details-marker { display: none; }
+.edit.editing details.help > summary:hover { color: var(--fg); }
+.edit.editing details.details { margin-top: 14px; font-size: 13px; }
+.edit.editing details.details > summary { color: var(--muted); cursor: pointer; }
+.edit.editing .field { align-items: flex-start; }
+.edit.editing .field label, .edit.editing .field .label { width: 116px; padding-top: 6px; }
+.edit.editing .field .tag { font-size: 12px; color: var(--muted); opacity: 0.75; cursor: help; }
+.edit.editing .field .label { padding-top: 0; color: var(--muted); }
+.edit.editing .pair { display: flex; align-items: flex-start; gap: 8px; }
+.edit.editing .pair .field { flex: 1 1 0; min-width: 0; }
+.edit.editing .pair .field:first-child { flex: 1 1 128px; }
+.edit.editing .pair .field + .slash { padding-top: 6px; color: var(--muted); }
+.edit.editing .pair .slash + .field { gap: 4px; }
+.edit.editing .pair .slash + .field label { width: auto; }
+.edit.editing .field .to { position: relative; padding-right: 24px; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 3px; }
+.edit.editing .field .to input[type=text], .edit.editing .field .to textarea { flex: none; box-sizing: border-box; width: 100%; padding: 5px 8px; }
+.edit.editing .field .to select { align-self: flex-start; padding: 5px 8px; }
+.edit.editing .field .to textarea { resize: vertical; field-sizing: content; min-height: 62px; }
+.edit.editing .field .now { width: auto; font-size: 13px; }
+/* The value that a changed field had is over what is under its icon. */
+.edit.editing .was { position: absolute; top: 7px; right: 0; height: 16px; color: #d4a017; cursor: help; visibility: hidden; }
+.edit.editing .differs .was { visibility: visible; }
+.edit.editing .was .now {
+	display: none;
+	position: absolute;
+	top: 100%;
+	right: 0;
+	z-index: 10;
 	box-sizing: border-box;
+	width: max-content;
+	max-width: 280px;
+	max-height: 240px;
+	margin-top: 4px;
+	padding: 6px 10px;
+	overflow: auto;
+	white-space: pre-wrap;
+	color: var(--fg);
+	background: var(--field);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.edit.editing .was:hover .now, .edit.editing .was:focus .now { display: block; }
+/* The cover now and the one it would be set to are each half of the width of
+   the elements of the other fields. The second, what sets it and which is which are only seen while it is checked. */
+.edit.editing .covers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 460px; }
+.edit.editing .covers figure { margin: 0; min-width: 0; }
+.edit.editing .covers .art { display: flex; align-items: center; justify-content: center; box-sizing: border-box; aspect-ratio: 1; padding: 0; overflow: hidden; text-align: center; font-size: 12px; color: var(--muted); background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+.edit.editing .covers .art img { width: 100%; height: 100%; object-fit: contain; }
+.edit.editing .covers .art span { padding: 0 8px; }
+.edit.editing .covers .problem { color: var(--problem); }
+.edit.editing .covers [hidden] { display: none; }
+.edit.editing .covers figcaption { padding-top: 4px; font-size: 13px; font-weight: 600; text-align: center; color: var(--muted); }
+.edit.editing .cover-new .art { border: 2px dashed #d4a017; }
+.edit.editing .cover-new .art:has(img:not([hidden])) { border-style: solid; }
+.edit.editing .covers .cover-new figcaption { color: #d4a017; }
+/* Until then the cover is larger, to fill the space that they have. */
+.edit.editing .cover-field:not(:has([data-field]:checked)) figure:first-child .art { position: absolute; top: 0; left: 0; height: 100%; }
+.edit.editing .cover-field:not(:has([data-field]:checked)) :is(input[type=text], .cover-new, figcaption) { visibility: hidden; }
+.edit.editing .split > fieldset { display: flex; flex-direction: column; margin-top: 6px; }
+.edit.editing .field.tracklist { flex: 1; flex-direction: column; align-items: stretch; gap: 6px; }
+.edit.editing .tracklist .title { position: relative; display: flex; align-items: baseline; gap: 12px; }
+.edit.editing .tracklist .title label { width: auto; padding: 0; }
+.edit.editing .tracklist .hint { margin-left: auto; font-size: 12px; color: var(--muted); }
+.edit.editing .tracklist .now { display: inline; }
+/* The text in color is as tall as its lines, which makes the textarea over it
+   as tall. The space under it is for a scrollbar of long lines. */
+.edit.editing .lines-edit { flex: 1 0 auto; min-height: 140px; position: relative; overflow: hidden; background: var(--field); border-radius: 6px; }
+.edit.editing .lines-edit textarea, .edit.editing .lines-edit pre, .edit.editing .changes .list {
 	margin: 0;
-	padding: 8px 10px;
-	font: 12px/1.5 ui-monospace, Menlo, monospace;
+	font: 12px/18px ui-monospace, Menlo, monospace;
 	letter-spacing: normal;
 	tab-size: 8;
 	white-space: pre;
 	overflow-wrap: normal;
-	border: 1px solid var(--line);
-	border-radius: 6px;
 }
-.edit .field.tracklist pre.lines { overflow-x: auto; background: var(--field); }
-.edit .field.tracklist .lines-edit { position: relative; }
-.edit .field.tracklist pre.read { display: none; flex: 1 1 0; min-width: 0; overflow-x: auto; color: var(--fg); background: var(--field); }
-.edit .field.tracklist.reading pre.read { display: block; }
-.edit .field.tracklist.reading .now, .edit .field.tracklist.reading .lines-edit, .edit .field.head.tracklist.reading .to { display: none; }
-.edit .field.head.tracklist.reading .now { flex: 1 1 0; }
-.edit pre.read .tk-start { color: var(--muted); }
-.edit pre.read .tk-artist { text-decoration: underline; text-underline-offset: 2px; }
-.edit pre.read .tk-version { font-style: italic; }
-.edit pre.read .tk-label { color: var(--track-label); }
-.edit pre.read .tk-comment { color: var(--track-comment); }
-.edit pre.read .tk-love { color: var(--track-love); }
-.edit .field.tracklist .lines-edit textarea { display: block; width: 100%; resize: none; overflow-x: auto; overflow-y: hidden; color: transparent; caret-color: var(--fg); background: transparent; position: relative; }
-.edit .field.tracklist .lines-edit .backdrop { position: absolute; inset: 0; overflow: hidden; color: var(--fg); background: var(--field); border-color: transparent; pointer-events: none; }
-.edit .field.tracklist .lines-edit .backdrop mark { background: #d4a017; color: #000; border-radius: 2px; }
-.edit .field.tracklist .lines-edit:has(textarea:disabled) .backdrop { opacity: 0.5; }
+.edit.editing .lines-edit textarea { position: absolute; inset: 0; box-sizing: border-box; width: 100%; height: 100%; padding: 8px 10px; resize: none; overflow: auto hidden; color: transparent; caret-color: var(--fg); background: transparent; opacity: 1; }
+.edit.editing .lines-edit textarea::selection { color: transparent; background: rgba(120, 140, 255, 0.35); }
+.edit.editing .lines-edit .backdrop { overflow: hidden; pointer-events: none; }
+.edit.editing .lines-edit .backdrop pre { box-sizing: border-box; width: max-content; min-width: 100%; padding: 9px 11px 25px; color: var(--fg); }
+.edit.editing mark { color: inherit; background: rgba(212, 160, 23, 0.4); border-radius: 2px; }
+.edit.editing .tk-estimated, .edit.editing .tk-number { color: var(--muted); }
+.edit.editing .tk-artist { color: var(--track-artist); }
+.edit.editing .tk-version { color: var(--track-version); }
+.edit.editing .tk-label { color: var(--track-label); }
+.edit.editing .tk-comment { color: var(--track-comment); }
+.edit.editing .tk-love { color: var(--track-love); }
+/* A line that can not be read is red to the end of the editor, even where it
+   differs. */
+.edit.editing .tk-invalid { display: inline-block; min-width: 100%; vertical-align: top; background: var(--track-invalid); }
+.edit.editing .tk-invalid mark { background: none; }
+.edit.editing .changes { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.edit.editing .changes[hidden] { display: none; }
+.edit.editing .changes .title label { margin-left: auto; font-size: 13px; }
+.edit.editing .changes .about { font-weight: 600; }
+.edit.editing .changes .list { overflow-x: auto; padding: 4px 0; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+.edit.editing .changes .row { display: flex; width: max-content; min-width: 100%; box-sizing: border-box; padding: 0 10px; }
+.edit.editing .changes .row[data-line] { cursor: pointer; }
+.edit.editing .changes .row:hover { background: var(--stripe); }
+.edit.editing .changes .at { flex: none; width: 28px; color: var(--muted); }
+.edit.editing .changes .at:nth-child(3) { width: 62px; }
+.edit.editing .changes .row.is-same .text { opacity: 0.6; }
+.edit.editing .changes .row.is-removed .text { text-decoration: line-through; }
+.edit.editing .changes .row.is-now + .row.is-was { margin-top: 4px; }
+.edit.editing .bar { flex: none; display: flex; align-items: flex-end; gap: 24px; padding: 8px 24px 10px; border-top: 1px solid var(--line); }
+.edit.editing .bar fieldset { flex: 1; padding: 0; gap: 4px; }
+.edit.editing .bar legend { display: none; }
+.edit.editing .bar pre.paths { margin: 0; padding: 4px 8px; font-size: 12px; }
+.edit.editing .bar .buttons { flex: none; align-items: center; margin: 0 0 0 auto; }
+.edit.editing .bar .buttons .status { margin: 0 4px 0 0; white-space: nowrap; color: var(--muted); }
+@media (max-width: 1100px) {
+	.edit.editing .panes.split { display: block; }
+	.edit.editing .split > fieldset { margin-top: 24px; }
+	.edit.editing .bar { flex-direction: column; align-items: stretch; gap: 6px; }
+}
 /* The bookmark for the bookmarks bar, at the right of the tabs. */
-.edit .tracklists ol { margin: 4px 0; padding-left: 22px; font-size: 13px; line-height: 1.7; }
+.edit .tracklists ol { margin: 8px 0; padding-left: 22px; font-size: 13px; line-height: 1.7; }
 .edit a.bookmarklet { display: inline-block; padding: 1px 8px; border: 1px solid var(--accent); border-radius: 4px; cursor: grab; text-decoration: none; font-weight: 600; }
 nav h1 a, nav h1 a:hover { padding: 0; border: 0; color: inherit; }
 nav h1 a:hover { text-decoration: underline; }
@@ -3185,16 +3663,11 @@ pre.command, pre.problem {
 	border-radius: 6px;
 }
 .edit .field select { flex: none; }
-.edit .field .cover-to { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.edit .field .cover-to input { align-self: stretch; }
-.edit .field .cover-to img { max-width: min(100%, 300px); max-height: 300px; }
-.edit .field .cover-to .problem { font-size: 13px; color: var(--problem); }
 .edit .field input.changed, .edit .field select.changed, .edit .field textarea.changed { border-color: #d4a017; box-shadow: 0 0 0 1px #d4a017; }
 .edit fieldset.organize { min-width: 0; }
 .edit pre.paths { max-width: 100%; margin: 4px 0 0; padding: 10px 12px; font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; overflow-x: auto; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
 .edit pre.paths.differs { border-color: #d4a017; box-shadow: 0 0 0 1px #d4a017; }
 .edit pre.paths .diff { background: #d4a017; color: #000; }
-.edit .field :disabled { opacity: 0.5; }
 .edit .buttons { display: flex; gap: 8px; margin-top: 8px; }
 .edit .buttons .remove { margin-left: auto; }
 .settings .field.off input[type=text] { opacity: 0.5; }

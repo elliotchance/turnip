@@ -591,35 +591,6 @@ fn fill_track_times(imported []TrackLine, now []TrackLine, duration f64) []Track
 	return lines
 }
 
-// lined_up_tracklist is the text of a tracklist (see format_tracklist) with
-// empty lines (which are nothing) so that each track is on the same line as
-// the track that it is in the tracklist now (see line_up_tracks), such as an
-// empty line where an intro was. A track that the tracklist now doesn't have
-// takes the place of one that it has that isn't in this one, or else is put
-// after the line before it, as nothing can be put between the lines now.
-fn lined_up_tracklist(lines []TrackLine, now []TrackLine) string {
-	text := format_tracklist(lines).split('\n')
-	if now.len == 0 || lines.len == 0 {
-		return text.join('\n')
-	}
-	same := line_up_tracks(lines, now, false)
-	mut shown := []string{}
-	for i, line in text {
-		mut at := shown.len
-		if j := same[i] {
-			if j > at {
-				at = j
-			}
-		}
-		for shown.len < at {
-			shown << ''
-		}
-		shown << line
-	}
-
-	return shown.join('\n')
-}
-
 // min_track_likeness is how alike (see track_likeness) two tracks have to be
 // to be the same track.
 const min_track_likeness = 0.5

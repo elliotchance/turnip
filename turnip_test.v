@@ -1,8 +1,10 @@
 module main
 
 import encoding.base64
+import json2
 import net.urllib
 import os
+import rand
 import time
 import elliotchance.vsql.vsql
 
@@ -95,8 +97,8 @@ fn test_kinds_are_the_tables() {
 	assert counted_by(mixes_kind, 'mix_track_duration') == 'mix_track_count'
 	assert counted_by(mixes_kind, 'file_duration') == 'file_duration'
 	assert tracks_kind.sorted_fields().map(it.name) == ['track_added_time', 'track_artist', 'track_id',
-		'track_labels', 'track_loved', 'track_mix_count', 'track_mix_duration', 'track_modified_time', 'track_title',
-		'track_url_count', 'track_urls', 'track_version']
+		'track_labels', 'track_loved', 'track_mix_count', 'track_mix_duration', 'track_modified_time',
+		'track_title', 'track_url_count', 'track_urls', 'track_version']
 	assert tracks_kind.fields[0].name == 'track_loved'
 	assert mixes_kind.cli_query() == "SELECT mix_loved, mix_id, file_grouping, file_track_number, file_artist, file_title, file_date, file_genre, file_duration, mix_track_count, mix_listened_time\nFROM mixes\nORDER BY file_grouping = '', file_grouping, file_date, file_track_number, file_title"
 
@@ -1022,10 +1024,14 @@ fn test_edit_fields() {
 	// the fields table: the tags of the file and then what the database has.
 	registry := mixes_kind.registry()
 	mut edited := id3_fields.map('file_' + it)
-	edited << ['loved', 'title', 'full_title', 'artist', 'date', 'source', 'genre', 'duration', 'episode',
-		'location', 'tracklist', 'urls']
+	edited << ['loved', 'title', 'full_title', 'artist', 'date', 'source', 'genre', 'duration',
+		'episode', 'location', 'tracklist', 'urls']
 	assert edit_fields(registry).map(it.short_name()) == edited
-	assert edit_fields(registry).map(it.column_name) == edited.map(if it.starts_with('file_') { it } else { 'mix_' + it })
+	assert edit_fields(registry).map(it.column_name) == edited.map(if it.starts_with('file_') {
+		it
+	} else {
+		'mix_' + it
+	})
 	assert edit_fields(registry).filter(it.type_name == 'heart').map(it.column_name) == ['mix_loved']
 	assert edit_fields(registry).filter(it.column_name == 'file_track_total')[0].label() == 'Track total'
 	assert edit_fields(groupings_kind.registry()).map(it.column_name) == [
@@ -1039,9 +1045,13 @@ fn test_edit_fields() {
 	// The fields of the audio file are the ones that are not only in the
 	// database, and they are all fields of a mix with the same names.
 	assert mix_set_fields.filter(!it.starts_with('file_')) == ['loved', 'listened', 'title',
-		'full_title', 'artist', 'date', 'source', 'genre', 'duration', 'episode', 'location', 'tracklist',
-		'urls']
-	assert mix_set_fields.all(mixes_kind.field_kind(if it.starts_with('file_') { it } else { mixes_kind.column(it) }) != .id)
+		'full_title', 'artist', 'date', 'source', 'genre', 'duration', 'episode', 'location',
+		'tracklist', 'urls']
+	assert mix_set_fields.all(mixes_kind.field_kind(if it.starts_with('file_') {
+		it
+	} else {
+		mixes_kind.column(it)
+	}) != .id)
 	assert mix_set_fields.all(mixes_kind.has_field(it))
 	for field in ['album_artist', 'grouping', 'date'] {
 		assert field in id3_fields, field
@@ -1053,8 +1063,14 @@ fn test_edit_fields() {
 	assert groups.map(it[0].group_name) == ['Audio file', 'Mix', 'Tracklist', 'Cue sheet',
 		'About the mix']
 	assert groups[0].map(it.short_name()) == id3_fields.map('file_' + it)
-	assert groups[1].map(it.short_name()) == ['loved', 'listened', 'title', 'full_title', 'artist', 'date',
-		'source', 'genre', 'duration', 'episode', 'location']
+	// The edit page has its own order.
+	assert form_order(edit_fields(tracks_kind.registry())) == edit_fields(tracks_kind.registry())
+	assert form_order(groups[0]).map(it.short_name()) == ['file_cover', 'file_artist',
+		'file_album_artist', 'file_title', 'file_album', 'file_grouping', 'file_track_number',
+		'file_track_total', 'file_disc_number', 'file_disc_total', 'file_date', 'file_genre',
+		'file_comment', 'file_composer']
+	assert groups[1].map(it.short_name()) == ['loved', 'listened', 'title', 'full_title', 'artist',
+		'date', 'source', 'genre', 'duration', 'episode', 'location']
 	assert groups[3].map(it.short_name()) == ['urls']
 	assert edit_fields(tracks_kind.registry()).map(it.group_name) == ['Database only', 'Cue sheets',
 		'Cue sheets']
@@ -1084,7 +1100,7 @@ fn test_edit_fields() {
 	mix := {
 		'file_title':   'Colorcast 291'
 		'file_comment': 'A comment'
-		'mix_loved':   'true'
+		'mix_loved':    'true'
 	}
 	loved := by_name(mixes_kind, 'loved')
 	assert edit_value(mix, loved) == 'true'
@@ -1093,12 +1109,12 @@ fn test_edit_fields() {
 	}, loved) == 'false'
 	assert edit_value(mix, by_name(mixes_kind, 'file_title')) == 'Colorcast 291'
 	assert edit_value(mix, by_name(mixes_kind, 'file_album')) == ''
-	assert edit_input(loved, 'true', false).starts_with('<select name="loved">')
-	assert edit_input(loved, 'true', false).contains('<option value="true" selected>')
-	assert edit_input(by_name(mixes_kind, 'file_comment'), 'a <b>\nc', true) == '<textarea name="file_comment" rows="3" autocomplete="off" disabled>a &lt;b&gt;\nc</textarea>'
-	assert edit_input(by_name(mixes_kind, 'file_title'), "It's", false) == '<input type="text" name="file_title" value="It&#39;s" autocomplete="off">'
-	assert edit_input(by_name(mixes_kind, 'file_date'), '2026', false).contains('placeholder="YYYY')
-	assert edit_input(by_name(groupings_kind, 'notes'), '', false).starts_with('<textarea name="notes"')
+	assert edit_input(loved, 'true').starts_with('<select name="loved">')
+	assert edit_input(loved, 'true').contains('<option value="true" selected>')
+	assert edit_input(by_name(mixes_kind, 'file_comment'), 'a <b>\nc') == '<textarea name="file_comment" rows="3" autocomplete="off">a &lt;b&gt;\nc</textarea>'
+	assert edit_input(by_name(mixes_kind, 'file_title'), "It's") == '<input type="text" name="file_title" value="It&#39;s" autocomplete="off">'
+	assert edit_input(by_name(mixes_kind, 'file_date'), '2026').contains('placeholder="YYYY')
+	assert edit_input(by_name(groupings_kind, 'notes'), '').starts_with('<textarea name="notes"')
 	// The script of the edit page quotes the same as shell_quote.
 	assert edit_js.contains('/^[A-Za-z0-9_@%+=:,.\\/-]+$/')
 	assert edit_address(genres_kind, 'Drum & Bass', '/views/abc') == '/edit/genres?key=Drum+%26+Bass&from=%2Fviews%2Fabc'
@@ -1167,16 +1183,32 @@ fn test_edit_page() {
 		views: find_views(path)!
 	}
 
-	// A mix: its fields in their groups, with what it has now.
+	// A mix: its fields in one form, with what it has now.
 	mix := app.edit_page(tabs, mixes_kind, EditTarget{ key: '1aaaaaaa' }, '/views/abc', map[string]string{},
 		'')
 	assert mix.status == '200 OK'
-	assert mix.body.contains('<legend>Audio file</legend>')
-	assert mix.body.contains('<legend>Mix</legend>')
-	assert mix.body.contains('<legend>About the mix</legend>')
+	for heading in ['Audio file', 'Mix', 'Cue sheet', 'Tracklist', 'About the mix'] {
+		assert !mix.body.contains('<legend>${heading}</legend>')
+	}
+	mut at := 0
+	for name in ['file_cover', 'file_artist', 'file_album_artist', 'file_title', 'file_album',
+		'file_grouping', 'file_track_number', 'file_disc_number', 'file_date', 'loved', 'urls'] {
+		next := mix.body.index(' name="${name}"') or { -1 }
+		assert next > at, name
+		at = next
+	}
+	// What the mix and its file both have is not called the same.
+	// A tag of the file is marked as one.
+	assert mix.body.contains('> Title <span class="tag" title="The TIT2 tag of the audio file, which is changed by setting this">♪</span></label>')
+	assert mix.body.count('<span class="tag"') == id3_fields.len - 2
+	assert mix.body.contains('> Mix title</label>')
+	assert mix.body.contains('> Full title</label>')
+	assert mix.body.contains('The title. (TIT2) Setting it changes the file.')
+	// The help of the tracklist is after how a track is written.
+	assert mix.body.contains('{Comment}</span>\n<details class="menu info"><summary')
 	assert mix.body.contains('<form id="edit" method="post" action="/edit/mixes">')
 	assert mix.body.contains('<input type="hidden" name="key" value="1aaaaaaa">')
-	assert mix.body.contains('<input type="text" name="file_title" value="Colorcast 291" autocomplete="off" disabled>')
+	assert mix.body.contains('<input type="text" name="file_title" value="Colorcast 291" autocomplete="off">')
 	assert mix.body.contains('<textarea name="file_comment"')
 	assert mix.body.contains('&#34;mix_id = &#39;1aaaaaaa&#39;&#34;')
 	assert !mix.body.contains('name="listened"')
@@ -1184,7 +1216,7 @@ fn test_edit_page() {
 	// What can't be set is what it is.
 	assert mix.body.contains('<span class="value">/a.mp3</span>')
 	// Without the address of the app there is no bookmark to send a tracklist.
-	assert !mix.body.contains('1001Tracklists')
+	assert !mix.body.contains('1001Tracklists') && !mix.body.contains('1001tracklists</a>')
 	with_address := Tabs{
 		views:   tabs.views
 		address: '127.0.0.1:8080'
@@ -1193,10 +1225,34 @@ fn test_edit_page() {
 		{
 			'file_title': 'Sound Quelle - Colorcast 291'
 		}, '')
-	assert found.body.contains('<legend>1001Tracklists</legend>')
 	// It has what the field is now, to show a value that changes it.
 	assert found.body.contains('<input type="checkbox" name="set-file_title" data-field="file_title" data-now="Colorcast 291" checked>')
 	assert found.body.contains('<input type="text" name="file_title" value="Sound Quelle - Colorcast 291" autocomplete="off">')
+
+	// What it is now is shown by an icon beside what it changes to (which is
+	// only shown when it does), and the tracklist is beside the fields.
+	assert found.body.contains('<span class="now">was: Colorcast 291</span></span>')
+	assert found.body.contains('<div class="panes split">')
+	assert found.body.contains('<input type="checkbox" id="all-lines"> Show all lines')
+	assert found.body.index('name="file_title"') or { -1 } < found.body.index('name="tracklist"') or { -1 }
+	assert found.body.contains(tracklist_js) && found.body.contains(edit_js)
+
+	// Every field can be changed without checking it first.
+	assert !found.body.contains('autocomplete="off" disabled')
+	// The cover is beside the one it would be set to, which says which is which.
+	assert found.body.contains('<figcaption>Current cover</figcaption>')
+	assert found.body.contains('<figcaption>New cover</figcaption>')
+	// The command that saving runs is behind a button beside the title.
+	assert found.body.contains('id="show-command"')
+	assert found.body.contains('<div class="command" id="command-section" hidden>')
+	// The tracklist on the site is a button beside the title.
+	assert found.body.index('<h2>') or { -1 } < found.body.index('in 1001tracklists</a>') or { -1 }
+
+	// A number is on one line with its total, which are each set on their own.
+	assert found.body.count('<div class="pair">') == 2
+	for name in ['track_number', 'track_total', 'disc_number', 'disc_total'] {
+		assert found.body.contains('data-field="file_${name}"')
+	}
 
 	// A grouping is edited by its name, which is of the files of its mixes.
 	grouping := app.edit_page(tabs, groupings_kind, EditTarget{ key: 'Colorcast' }, '', {
@@ -1204,15 +1260,19 @@ fn test_edit_page() {
 	}, 'It went wrong')
 	assert grouping.status == '400 Bad Request'
 	assert grouping.body.contains('<h2>Colorcast</h2>')
-	assert grouping.body.contains('<legend>Audio files</legend>')
-	assert grouping.body.contains('<input type="text" name="name" value="Colorcast" autocomplete="off" disabled>')
+	assert !grouping.body.contains('<legend>Audio files</legend>')
+	assert grouping.body.contains('Setting it changes the files of its mixes.')
+	assert grouping.body.contains('<input type="text" name="name" value="Colorcast" autocomplete="off">')
 	assert grouping.body.contains('<textarea name="notes" rows="3" autocomplete="off">New</textarea>')
 	assert grouping.body.contains('It went wrong')
 	assert grouping.body.contains('&#34;grouping_name = &#39;Colorcast&#39;&#34;')
 	// The one without a name, and a track, which has nothing of the files.
 	assert app.edit_page(tabs, genres_kind, EditTarget{ key: '' }, '', map[string]string{}, '').body.contains('<h2></h2>')
 	track := app.edit_page(tabs, tracks_kind, EditTarget{ key: '31111111' }, '', map[string]string{}, '')
-	assert track.body.contains('<legend>Database only</legend>')
+	assert track.body.contains('Setting it does not change any file.')
+	assert !track.body.contains('<span class="tag"')
+	assert !track.body.contains('<legend>Database only</legend>')
+	assert track.body.contains('<div class="panes">')
 	assert !track.body.contains('<legend>Audio file')
 	assert app.edit_page(tabs, artists_kind, EditTarget{ key: 'Nobody' }, '', map[string]string{},
 		'').body.contains('<fieldset class="organize">')
@@ -1273,7 +1333,8 @@ fn test_edit_page() {
 		organize_off: true
 	).body.contains('<input type="checkbox" name="organize" id="organize">')
 	assert organized.body.contains('text += " --organize"')
-	assert edit_command(default_db_path, mixes_kind, EditTarget{ key: 'a' }, [SetArg{'file_genre', 'x'}],
+	assert edit_command(default_db_path, mixes_kind, EditTarget{ key: 'a' },
+		[SetArg{'file_genre', 'x'}],
 		organize: true
 	) == ['mixes', "mix_id = 'a'", '-set-file_genre=x', '--organize']
 	update_settings(path, [SetArg{'root_dir', ''}])!
@@ -1286,10 +1347,10 @@ fn test_edit_page() {
 	assert bulk.status == '200 OK'
 	assert bulk.body.contains('<h2>2 mixes</h2>')
 	assert bulk.body.contains('<input type="hidden" name="q" value="SELECT mix_id, file_title FROM mixes\nWHERE file_grouping = &#39;Colorcast&#39;">')
-	assert bulk.body.contains('<input type="text" name="file_grouping" value="Colorcast" autocomplete="off" disabled>')
-	assert bulk.body.contains('<input type="text" name="file_title" value="" autocomplete="off" disabled>')
+	assert bulk.body.contains('<input type="text" name="file_grouping" value="Colorcast" autocomplete="off">')
+	assert bulk.body.contains('<input type="text" name="file_title" value="" autocomplete="off">')
 	assert bulk.body.contains('<i>2 different</i>')
-	assert !bulk.body.contains('1001Tracklists')
+	assert !bulk.body.contains('1001Tracklists') && !bulk.body.contains('1001tracklists</a>')
 	assert !bulk.body.contains('/a.mp3')
 	assert shown_command(edit_command(default_db_path, mixes_kind, EditTarget{ query: bulk_query },
 		[SetArg{'file_genre', 'Trance'}])) == 'turnip mixes "SELECT mix_id, file_title FROM mixes\nWHERE file_grouping = \'Colorcast\'" -set-file_genre=Trance'
@@ -1742,11 +1803,12 @@ fn test_tracklist_values() {
 	// The defaults are the settings of MixNerd.
 	sets := tracklist_sets(tracklist_fields(default_settings()), values, '')!
 	assert sets.map('${it.field}=${it.value}') == ['file_grouping=Colorcast', 'file_artist=Sound Quelle',
-		'file_album_artist=Sound Quelle', 'file_title=Colorcast 291', 'file_album=2026-10-15 Colorcast 291',
-		'file_date=2026', 'file_genre=Trance, Progressive', 'file_comment=https://1001.tl/1u7zqrvk',
-		'title=Colorcast 291', 'full_title=Sound Quelle - Colorcast 291 2026-10-15', 'artist=Sound Quelle',
-		'date=2026-10-15', 'source=Colorcast', 'genre=Trance, Progressive', 'duration=1:59:47',
-		'episode=291', 'tracklist=[00:00:00] 1. A - B [L]\n2. C - D']
+		'file_album_artist=Sound Quelle', 'file_title=Colorcast 291',
+		'file_album=2026-10-15 Colorcast 291', 'file_date=2026', 'file_genre=Trance, Progressive',
+		'file_comment=https://1001.tl/1u7zqrvk', 'title=Colorcast 291',
+		'full_title=Sound Quelle - Colorcast 291 2026-10-15', 'artist=Sound Quelle', 'date=2026-10-15',
+		'source=Colorcast', 'genre=Trance, Progressive', 'duration=1:59:47', 'episode=291',
+		'tracklist=[00:00:00] 1. A - B [L]\n2. C - D']
 	// What the tracklist doesn't have isn't set, unless there is more to it,
 	// and what isn't enabled isn't set.
 	assert tracklist_sets([TracklistField{'genre', '\${import_genre}', true},
@@ -1764,7 +1826,7 @@ fn test_tracklist_values() {
 
 	// An expression is SQL, which has the variables as columns.
 	at := {
-		'import_title':     'A State Of Trance Festival'
+		'import_title':    'A State Of Trance Festival'
 		'import_location': 'Ahoy, Rotterdam'
 	}
 	optional := "\${{ CASE WHEN import_location = '' THEN import_title ELSE import_title || ' @ ' || import_location END }}"
@@ -2027,7 +2089,7 @@ fn test_bookmarklet() {
 		address: '127.0.0.1:8080'
 	}
 	section := tracklists_section(tabs, {
-		'id':     '1aaaaaaa'
+		'id':          '1aaaaaaa'
 		'file_artist': 'Sound Quelle'
 		'file_title':  'Colorcast 291'
 	}, '/views/5abcdef0')
@@ -2035,8 +2097,19 @@ fn test_bookmarklet() {
 	// It sends the whole page, as the browser has it.
 	assert tabs.bookmarklet().contains('i.name="page";i.value=document.documentElement.outerHTML;')
 	assert section.contains('>Send to turnip</a>')
-	assert section.contains('<a href="/mixes/1aaaaaaa/find?from=%2Fviews%2F5abcdef0">Search 1001Tracklists for <b>Sound Quelle Colorcast 291</b></a>')
+	assert section.contains('<a class="button plain" href="/mixes/1aaaaaaa/find?from=%2Fviews%2F5abcdef0" title="Search for Sound Quelle Colorcast 291.')
+	assert section.contains('>Search in 1001tracklists</a>')
+	// The steps are only shown when they're opened, to the left of the button.
+	assert section.contains('<details class="menu info"><summary')
+	assert section.index('<details') or { -1 } < section.index('<a class="button plain"') or { -1 }
 	assert section.contains('<ol>') && section.contains('<li>')
+	// A mix that has the address of its tracklist goes straight to it.
+	known := tracklists_section(tabs, {
+		'id':   '1aaaaaaa'
+		'urls': 'https://1001.tl/1u7zqrvk'
+	}, '')
+	assert known.contains('<a class="button plain" href="/mixes/1aaaaaaa/find" title="https://1001.tl/1u7zqrvk.')
+	assert known.contains('>Open in 1001tracklists</a>')
 	assert is_host('localhost:8080') && is_host('[::1]:8080') && is_host('turnip.local')
 	assert !is_host('') && !is_host('a"b') && !is_host('a/b')
 }
@@ -2730,7 +2803,8 @@ fn test_set_stops_at_a_file() {
 
 	// A file that is gone is the same: nothing of it or after it.
 	os.rm(two)!
-	set_mixes(path, [id_of(two), id_of(other)], [SetArg{'file_genre', 'Techno'}, SetArg{'loved', 'true'}]) or { assert err.msg().contains(two) }
+	set_mixes(path, [id_of(two), id_of(other)], [SetArg{'file_genre', 'Techno'},
+		SetArg{'loved', 'true'}]) or { assert err.msg().contains(two) }
 	assert mix(two) == ['ASOT 2', 'false', '0', 'Trance']
 	assert mix(other) == ['Other', 'false', '0', 'House']
 	// A mix that isn't there is found before anything is changed.
@@ -2856,9 +2930,27 @@ fn test_settings() {
 	assert settings[10 + kinds.len] == Setting{'1001tracklists_file_grouping_enabled', 'true'}
 	assert settings.filter(it.name == '1001tracklists_file_composer')[0].value == ''
 	assert settings.filter(it.name == '1001tracklists_file_composer_enabled')[0].value == 'false'
-	assert tracklist_fields(settings).filter(it.enabled).map(it.field) == ['file_grouping', 'file_artist',
-		'file_album_artist', 'file_title', 'file_album', 'file_date', 'file_genre', 'file_comment', 'file_cover', 'title', 'full_title',
-		'artist', 'date', 'source', 'genre', 'duration', 'episode', 'location', 'tracklist']
+	assert tracklist_fields(settings).filter(it.enabled).map(it.field) == [
+		'file_grouping',
+		'file_artist',
+		'file_album_artist',
+		'file_title',
+		'file_album',
+		'file_date',
+		'file_genre',
+		'file_comment',
+		'file_cover',
+		'title',
+		'full_title',
+		'artist',
+		'date',
+		'source',
+		'genre',
+		'duration',
+		'episode',
+		'location',
+		'tracklist',
+	]
 
 	// Disabling a field keeps what it would be set to.
 	update_settings(path, [SetArg{'1001tracklists_file_title_enabled', 'no'},
@@ -4364,8 +4456,9 @@ fn test_set_m4a() {
 
 	// The moov of this file is after the audio, so it's written in place.
 	set_mixes(path, [id], [SetArg{'file_title', 'A Much Longer Title Than It Was'},
-		SetArg{'file_grouping', 'Other'}, SetArg{'file_date', '2025-06-01'}, SetArg{'file_track_total', '12'},
-		SetArg{'file_comment', 'Nice'}, SetArg{'file_cover', png}, SetArg{'file_genre', ''}])!
+		SetArg{'file_grouping', 'Other'}, SetArg{'file_date', '2025-06-01'},
+		SetArg{'file_track_total', '12'}, SetArg{'file_comment', 'Nice'}, SetArg{'file_cover', png},
+		SetArg{'file_genre', ''}])!
 	tags := m4a_tags(m4a)
 	assert tags['title'] == 'A Much Longer Title Than It Was'
 	assert tags['grouping'] == 'Other'
@@ -4605,7 +4698,7 @@ fn parent_of(written string) []string {
 
 fn test_label_parents() {
 	assert parent_of('COLORIZE (ENHANCED)') == ['COLORIZE', 'ENHANCED']
-	assert parent_of('  WHO\'S AFRAID OF 138 (ARMADA) ') == ['WHO\'S AFRAID OF 138', 'ARMADA']
+	assert parent_of("  WHO'S AFRAID OF 138 (ARMADA) ") == ["WHO'S AFRAID OF 138", 'ARMADA']
 	assert parent_of('ARMADA') == ['ARMADA', '']
 	assert parent_of('(ARMADA)') == ['(ARMADA)', '']
 	assert parent_of('A ()') == ['A ()', '']
@@ -4624,8 +4717,10 @@ fn test_label_parents() {
 	assert first_column(path, "SELECT track_labels FROM tracks WHERE track_title = 'Same'")! == [
 		'ARMADA / COLORIZE',
 	]
-	assert first_column(path, "SELECT label_name FROM labels ORDER BY label_name")! == ['ARMADA',
-		'COLORIZE']
+	assert first_column(path, 'SELECT label_name FROM labels ORDER BY label_name')! == [
+		'ARMADA',
+		'COLORIZE',
+	]
 	assert first_column(path, "SELECT parent FROM labels_data WHERE name = 'COLORIZE'")! == [
 		'ENHANCED',
 	]
@@ -4903,25 +4998,103 @@ fn test_genres() {
 	assert genre_file_value('first', '') or { 'x' } == ''
 }
 
-fn test_tracklist_html() {
-	text := '[00:00:00] 1. A & B - Title (Remix) [Label] {Comment}\n2. \\1 Artist - Title \\- More\\)\n[00:03:00] 3. ID - ID'
-	html := tracklist_html(text, {
-		3: true
-	})
-	assert html.split_into_lines()[0] == '<span class="tk-start">[00:00:00] 1.</span> <span class="tk-artist">A &amp; B</span> - Title <span class="tk-version">(Remix)</span> [<span class="tk-label">Label</span>] <span class="tk-comment">{Comment}</span>'
-	// Without the spans, it is the text as it is written.
-	mut plain := html
-	plain = plain.replace(' <span class="tk-love">#love</span>', '')
-	for tag in ['<span class="tk-start">', '<span class="tk-artist">', '<span class="tk-version">',
-		'<span class="tk-label">', '<span class="tk-comment">', '</span>'] {
-		plain = plain.replace(tag, '')
+// run_tracklist_js runs JavaScript after tracklist_js with Node, and is what it
+// prints. A test that uses it needs Node (see has_node).
+fn run_tracklist_js(code string) !string {
+	node := os.find_abs_path_of_executable('node')!
+	file := os.join_path(os.temp_dir(), 'turnip-tracklist-${rand.hex(8)}.js')
+	defer {
+		os.rm(file) or {}
 	}
-	assert plain.replace('&amp;', '&') == format_tracklist(parse_tracklist(text)!)
-	// A line that can not be read is as it is.
-	assert tracklist_html('not a <track>', {}) == 'not a &lt;track&gt;'
-	// A loved track ends with #love.
-	assert html.split_into_lines()[2].ends_with('ID</span> - ID <span class="tk-love">#love</span>')
-	assert !html.split_into_lines()[0].contains('#love')
+	os.write_file(file, tracklist_js + '\n' + code)!
+	mut process := os.new_process(node)
+	process.set_args([file])
+	process.set_redirect_stdio()
+	process.wait()
+	output := process.stdout_slurp()
+	problem := process.stderr_slurp()
+	process.close()
+	if problem != '' {
+		return error(problem)
+	}
+
+	return output.trim_space()
+}
+
+fn has_node() bool {
+	return os.exists_in_system_path('node')
+}
+
+fn test_tracklist_js_spans() {
+	if !has_node() {
+		return
+	}
+	lines := {
+		'[00:00:00] 1. A & B - Title (Remix) [Label] {Comment}': 'time:[00:00:00]| |number:1.| |artist:A & B| - Title |version:(Remix)| |label:[Label]| |comment:{Comment}'
+		'[~00:05:00] 12. A - B {C} [L]':                         'estimated:[~00:05:00]| |number:12.| |artist:A| - B |comment:{C}| |label:[L]'
+		'2. \\1 Artist - Title \\- More\\)':                     'number:2.| |artist:\\1 Artist| - Title \\- More\\)'
+		'A \\- B - (Untitled)':                                  'artist:A \\- B| - (Untitled)'
+		'A - B (C (D))  ':                                       'artist:A| - B |version:(C (D))|  '
+		'A - B)':                                                'invalid:A - B)'
+		'not a track':                                           'invalid:not a track'
+		'[00:05:00] A - B':                                      'time:[00:05:00]| |artist:A| - B'
+		'[5:00] 1. A\t-\tB':                                     'time:[5:00]| |number:1.| |artist:A|\t-\tB'
+		'[00:75:00] 1. A - B':                                   'invalid:[00:75:00] 1. A - B'
+		'[00] 1. A - B':                                         'invalid:[00] 1. A - B'
+		'[~1:2:3:4] A - B':                                      'invalid:[~1:2:3:4] A - B'
+		'1. A - B [L':                                           'number:1.| |artist:A| - B [L'
+		'1. A - B L]':                                           'invalid:1. A - B L]'
+		'3. ':                                                   'invalid:3. '
+		'  ':                                                    '  '
+	}
+	for line, wanted in lines {
+		code := 'console.log("^" + trackSpans(${json2.encode(line)}).map(function (s) { return (s[0] ? s[0] + ":" : "") + s[1]; }).join("|") + "$");'
+		got := run_tracklist_js(code)!
+		assert got == '^' + wanted + '$'
+		// It's read as the command reads it.
+		if track := parse_track_line(line) {
+			assert !wanted.starts_with('invalid:')
+			assert wanted.contains('estimated:') == track.estimated
+			parts := wanted.split('|')
+			part := fn [parts] (name string) string {
+				found := parts.filter(it.starts_with(name + ':'))
+				return if found.len == 0 { '' } else { found[0].all_after(':') }
+			}
+			assert part('label').trim('[]') == track.label
+			assert part('version').trim('()').trim_space() == track.version.trim('()')
+			assert part('comment').trim('{}') == track.comment
+		} else {
+			assert wanted.starts_with('invalid:') || line.trim_space() == ''
+		}
+	}
+}
+
+fn test_tracklist_js_pairs() {
+	if !has_node() {
+		return
+	}
+	pairs := fn (was string, now string) !string {
+		return run_tracklist_js('console.log(pairTracks(${json2.encode(was)}, ${json2.encode(now)}).map(function (p) { return p.kind + " " + (p.was ? p.was.number : "-") + ">" + (p.now ? p.now.number : "-"); }).join(", "));')
+	}
+	old := '1. A - One\n2. B - Two\n3. C - Three'
+	// A track that is added or removed doesn't change the ones after it.
+	added := pairs(old, '1. New - Intro\n2. A - One\n\n3. B - Two\n4. C - Three')!
+	assert added == 'added ->1, same 1>2, same 2>3, same 3>4'
+	assert pairs(old, '1. A - One\n2. C - Three')! == 'same 1>1, removed 2>-, same 3>2'
+	// Part of a track, and all of one in the same place.
+	assert pairs(old, '1. A - One (VIP) [Label]\n2. X - Y\n3. C - Three')! == 'changed 1>1, changed 2>2, same 3>3'
+	// The spaces that line up the times are nothing, but a time is.
+	assert pairs('[ 00:00:00] 1. A - One\n[ 00:05:00] 2. B - Two', '[00:00:00] 1. A - One\n[00:06:00] 2. B - Two')! == 'same 1>1, changed 2>2'
+	assert pairs('', '1. A - One')! == 'added ->1'
+	// What differs is by words.
+	marks := run_tracklist_js('console.log(JSON.stringify(lineMarks("1. A - One (Original) [L]", "22. A - One (VIP) [L]")));')!
+	assert marks == '[[[12,20]],[[13,16]]]'
+	// A real import, where the tracks of the page are the ones of the mix.
+	before := os.read_file(os.join_path(@VMODROOT, 'testdata', 'asot832_old.txt'))!
+	after := os.read_file(os.join_path(@VMODROOT, 'testdata', 'asot832_new.txt'))!
+	numbers := pairs(before, after)!.split(', ').filter(it[0] in [`s`, `c`])
+	new, now := parse_tracklist(after)!, parse_tracklist(before)!
+	assert numbers.len >= line_up_tracks(new, now, false).len
 }
 
 fn test_track_numbers_are_padded() {
@@ -4936,7 +5109,6 @@ fn test_track_numbers_are_padded() {
 	assert text.starts_with('01. A0 - T\n02. A1 - T')
 	assert text.ends_with('\n10. A9 - T')
 	assert parse_tracklist(text)!.map(it.artist) == lines.map(it.artist)
-	assert tracklist_html(text, {}).contains('>01.</span>')
 	assert format_tracklist(lines[..9]).starts_with('1. A0')
 	assert love_button(mixes_kind, 'k', false, '/').contains('>❤️</button>')
 }
@@ -4955,8 +5127,6 @@ fn test_estimated_track_times() {
 	assert format_tracklist(known) == '[00:00:00] 1. A - B\n[00:05:00] 2. C - D'
 	// An estimate is estimated again in a cue sheet.
 	assert known_starts(lines) == [0.0, -1, -1]
-	assert tracklist_html(format_tracklist(lines), {}).contains('[~00:05:00] 2.</span>')
-	assert tracklist_html(format_tracklist(lines), {}).contains('[ 00:00:00] 1.</span>')
 }
 
 fn test_fill_track_times() {
@@ -5174,37 +5344,6 @@ fn test_line_up_tracks_by_time() {
 	assert line_up_tracks(untimed, old_untimed, true)[2] == 3
 }
 
-// An imported tracklist has empty lines so that each track is beside the
-// same one of the tracklist now: where an intro, a represents or an
-// announcement was.
-fn test_lined_up_tracklist() {
-	old := parse_tracklist(os.read_file(os.join_path(@VMODROOT, 'testdata', 'asot832_old.txt'))!)!
-	new := parse_tracklist(os.read_file(os.join_path(@VMODROOT, 'testdata', 'asot832_new.txt'))!)!
-	shown := lined_up_tracklist(new, old).split('\n')
-	assert shown.len == 37
-	for i, j in line_up_tracks(new, old, false) {
-		// Tranceland is new, and there is no line for it between Have A
-		// Nice Trip and Soundbar (which were IDs), so the tracks after it are
-		// a line down until the next one that was taken out.
-		if i in [13, 14, 15] {
-			assert shown[j + 1].contains(' ${i + 1:02}. ')
-		} else {
-			assert shown[j].contains(' ${i + 1:02}. ')
-		}
-	}
-	assert shown[0] == ''
-	assert shown[1].contains('Lily')
-	assert shown[6] == ''
-	assert shown[15].contains('Tranceland')
-	assert shown[18].contains('Lumina')
-	assert shown[19] == ''
-	assert shown[20].contains('The Expedition')
-	assert shown[36].contains('Infinity')
-	// It is the same tracklist.
-	assert parse_tracklist(shown.join('\n'))!.len == new.len
-	assert lined_up_tracklist(new, []) == format_tracklist(new)
-}
-
 fn test_duplicate_view() {
 	dir := os.join_path(os.temp_dir(), 'turnip_duplicate_view_${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -5289,7 +5428,7 @@ fn test_rename_words() {
 		'import_name':  'import_title'
 	}
 	// Each is renamed once, and only as a whole name.
-	assert rename_words('${'$'}{import_title} ${'$'}{import_name} import_names x_import_name', renames) == '${'$'}{import_full_title} ${'$'}{import_title} import_names x_import_name'
+	assert rename_words('\${import_title} \${import_name} import_names x_import_name', renames) == '\${import_full_title} \${import_title} import_names x_import_name'
 	assert rename_words('', renames) == ''
 }
 
