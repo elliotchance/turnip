@@ -517,7 +517,7 @@ fn tracks_text(tracks []TracklistItem) string {
 		mut label := track.label.trim_space()
 		if label == '' {
 			label = name.label
-		} else if name.label != '' && name.label.to_lower() != label.to_lower() {
+		} else if name.label != '' && clean_labels(name.label).to_lower() != clean_labels(label).to_lower() {
 			comments << name.label
 		}
 		comments << track.with.map('w/ ${it}')

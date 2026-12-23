@@ -536,7 +536,10 @@ fn sync_with(db_path string, paths []string, options SyncOptions) !SyncStats {
 			// (After it's written, if it is.)
 			modified_time := cue_modified_time(cue)
 			db.query('START TRANSACTION')!
-			load_cue(mut db, audio, duration, cue, modified_time, cue_file.tracks, cue_track_ids, names) or {
+			load_cue(mut db, audio, duration, cue, modified_time, cue_file.tracks, cue_track_ids, names.map(TrackName{
+				...it
+				label: clean_labels(it.label)
+			})) or {
 				db.query('ROLLBACK')!
 				eprintln('${progress} failed ${cue}: ${err}')
 				stats.failed++

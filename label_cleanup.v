@@ -294,3 +294,136 @@ fn label_cleanup_lines(cleanup LabelCleanup, writes CueWrites, dry_run bool) []s
 
 	return lines
 }
+
+// ParentCleanup is what is written with the parent of a label (or with what
+// can't be read, see split_label_parent), which clean_label_parents changes.
+struct ParentCleanup {
+mut:
+	// tracks are the tracks of tracklists that have any of them, with the
+	// labels that they have after.
+	tracks []TracklistLabels
+	// labels are how many times each of them is in a tracklist, as it's
+	// written. merged are the rows of the labels that are written that way.
+	labels map[string]int
+	merged []string
+	// paths are the mixes whose cue sheets are written, with how many of their
+	// tracks have any of them.
+	paths map[string]int
+}
+
+fn find_label_parents(mut db Db) !ParentCleanup {
+	mut cleanup := ParentCleanup{}
+	for row in db.query("SELECT mix_path, track_number, label, notes FROM tracklists_data WHERE label <> ''")! {
+		text := text_of(row.get('LABEL')!)
+		written := split_labels(text).filter(label_without_parent(it) != it)
+		if written.len == 0 {
+			continue
+		}
+		for label in written {
+			cleanup.labels[label]++
+		}
+		path := row.get_string('MIX_PATH')!
+		cleanup.paths[path]++
+		cleanup.tracks << TracklistLabels{
+			mix_path:     path
+			track_number: row.get_int('TRACK_NUMBER')!
+			label:        clean_labels(text)
+			notes:        text_of(row.get('NOTES')!)
+		}
+	}
+	for row in db.query('SELECT name FROM labels_data ORDER BY name')! {
+		name := row.get_string('NAME')!
+		if label_without_parent(name) != name {
+			cleanup.merged << name
+		}
+	}
+
+	return cleanup
+}
+
+// clean_label_parents takes the parents away from the labels that the
+// tracklists have (see clean_labels), and writes the cue sheets of the mixes
+// that have them. A label that is written that way is joined with the one
+// without it (see split_label_parents). A cue sheet that can't be written is
+// listed, and the rest are written. With dry_run nothing is changed.
+fn clean_label_parents(db_path string, dry_run bool) !(ParentCleanup, CueWrites) {
+	mut cleanup := ParentCleanup{}
+	{
+		mut db := open_db(db_path)!
+		defer {
+			db.close()
+		}
+		cleanup = find_label_parents(mut db)!
+		if dry_run || (cleanup.tracks.len == 0 && cleanup.merged.len == 0) {
+			return cleanup, CueWrites{}
+		}
+		db.query('START TRANSACTION')!
+		change_label_parents(mut db, cleanup) or {
+			db.query('ROLLBACK')!
+			return err
+		}
+		db.query('COMMIT')!
+	}
+	paths := cleanup.paths.keys().sorted()
+	writes := write_cues_with(db_path, paths, CueChange{}, true)!
+	{
+		mut db := open_db(db_path)!
+		defer {
+			db.close()
+		}
+		finish_sync(mut db, paths)!
+	}
+
+	return cleanup, writes
+}
+
+fn change_label_parents(mut db Db, cleanup ParentCleanup) ! {
+	mut update := db.prepare('UPDATE tracklists_data SET label = ? WHERE mix_path = ? AND track_number = ?')!
+	for track in cleanup.tracks {
+		update.query({
+			'?1': vsql.new_varchar_value(track.label)
+			'?2': vsql.new_varchar_value(track.mix_path)
+			'?3': vsql.new_integer_value(track.track_number)
+		})!
+	}
+	split_label_parents(mut db)!
+}
+
+// parent_cleanup_lines are what clean_label_parents did (or would do, with
+// dry_run), to be printed.
+fn parent_cleanup_lines(cleanup ParentCleanup, writes CueWrites, dry_run bool) []string {
+	if cleanup.tracks.len == 0 && cleanup.merged.len == 0 {
+		return ['No label is written with its parent.']
+	}
+	mut lines := []string{}
+	for label in cleanup.labels.keys().sorted() {
+		n := cleanup.labels[label]
+		lines << '${label} -> ${label_without_parent(label)} (${n} ${if n == 1 {
+			'track'
+		} else {
+			'tracks'
+		}})'
+	}
+	for name in cleanup.merged {
+		lines << 'label ${name} ${if dry_run { 'would be' } else { 'was' }} joined with ${label_without_parent(name)}'
+	}
+	for path in cleanup.paths.keys().sorted() {
+		lines << '${path}: ${cleanup.paths[path]}'
+	}
+	for failed in writes.failed {
+		lines << 'could not write the cue sheet of ${failed}'
+	}
+	verb := if dry_run { 'would be' } else { 'were' }
+	cues := if dry_run {
+		'${cleanup.paths.len} cue sheets would be written'
+	} else {
+		'${writes.written} cue sheets written${if writes.failed.len > 0 {
+			', ${writes.failed.len} not'
+		} else {
+			''
+		}}'
+	}
+	lines << '${cleanup.tracks.len} tracks of tracklists ${verb} changed, ${cleanup.merged.len} labels ${verb} joined with another, ${cues}'
+
+	return lines
+}

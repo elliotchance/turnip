@@ -4747,6 +4747,74 @@ fn test_label_parents() {
 	assert first_column(path, "SELECT name FROM labels_data WHERE name LIKE '%(%'")! == []
 }
 
+fn test_clean_label_parents() {
+	assert parent_of('ARMIND\uFFFD') == ['ARMIND', '']
+	assert parent_of('ASOT\uFFFD(ARMADA') == ['ASOT', 'ARMADA']
+	assert parent_of('BJ\uFFFDRK') == ['BJ\uFFFDRK', '']
+	assert clean_labels(' ARMIND (ARMADA) / Armind / ARMADA ') == 'ARMIND / ARMADA'
+	assert clean_labels('') == ''
+	// However it's written, a line and a page have the label without it.
+	line := parse_track_line('1. A - B (C) [ARMIND (ARMADA) / X] {D (E)}')!
+	assert format_tracklist([line]) == '1. A - B (C) [ARMIND / X] {D (E)}'
+	assert tracks_text([TracklistItem{ artist: 'A', title: 'B [ARMIND]', label: 'ARMIND (ARMADA)' }]) == '1. A - B [ARMIND]'
+
+	dir := audio_files('clean_label_parents', ['asot-1.mp3', 'asot-2.mp3'])!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'db.turnip')
+	init_db(path)!
+	one := os.join_path(dir, 'asot-1.cue')
+	two := os.join_path(dir, 'asot-2.cue')
+	cue := fn (name string, label string) string {
+		return '${generated_by}\nFILE "${name}.mp3" MP3\n  TRACK 01 AUDIO\n    TITLE "${name} [${label}]"\n    REM LABEL "${label}"\n    PERFORMER "X"\n    INDEX 01 00:00:00\n'
+	}
+	os.write_file(one, cue('asot-1', 'ARMIND (ARMADA)'))!
+	os.write_file(two, cue('asot-2', 'OTHER'))!
+	sync(path, [dir], false)!
+	// The tracklist that is read has it without the parent.
+	labels := 'SELECT label FROM tracklists_data ORDER BY mix_path'
+	assert first_column(path, labels)! == ['ARMIND', 'OTHER']
+	assert first_column(path, "SELECT parent FROM labels_data WHERE name = 'ARMIND'")! == [
+		'ARMADA',
+	]
+
+	// What was saved before that has it.
+	mut db := open_db(path)!
+	db.query("UPDATE tracklists_data SET label = 'ARMIND (ARMADA)' WHERE label = 'ARMIND'")!
+	db.query("INSERT INTO labels_data (name, loved) VALUES ('ARMIND\uFFFD', TRUE)")!
+	db.query("INSERT INTO tracks_data (id, artist, title, version) VALUES ('t1', 'A', 'B', '')")!
+	db.query("INSERT INTO track_labels (track_id, label) VALUES ('t1', 'ARMIND\uFFFD')")!
+	db.close()
+	before := os.read_file(one)!
+	other := os.read_file(two)!
+	found, _ := clean_label_parents(path, true)!
+	assert parent_cleanup_lines(found, CueWrites{}, true) == [
+		'ARMIND (ARMADA) -> ARMIND (1 track)',
+		'label ARMIND\uFFFD would be joined with ARMIND',
+		os.join_path(dir, 'asot-1.mp3') + ': 1',
+		'1 tracks of tracklists would be changed, 1 labels would be joined with another, 1 cue sheets would be written',
+	]
+	assert os.read_file(one)! == before
+	assert first_column(path, labels)! == ['ARMIND (ARMADA)', 'OTHER']
+
+	_, writes := clean_label_parents(path, false)!
+	assert writes.written == 1 && writes.failed.len == 0
+	assert first_column(path, labels)! == ['ARMIND', 'OTHER']
+	after := os.read_file(one)!
+	assert after.contains('TITLE "asot-1 [ARMIND]"') && after.contains('REM LABEL "ARMIND"')
+	assert !after.contains('ARMADA')
+	assert os.read_file(two)! == other
+	assert first_column(path, "SELECT label FROM track_labels WHERE track_id = 't1'")! == [
+		'ARMIND',
+	]
+	assert first_column(path, "SELECT name FROM labels_data WHERE name LIKE 'ARMIND%' AND loved")! == [
+		'ARMIND',
+	]
+	again, nothing := clean_label_parents(path, false)!
+	assert again.tracks.len == 0 && again.merged.len == 0 && nothing.written == 0
+}
+
 fn test_label_cleanup() {
 	dir := audio_files('label_cleanup', ['asot-1.mp3', 'asot-2.mp3'])!
 	defer {

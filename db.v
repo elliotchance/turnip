@@ -13,7 +13,8 @@ import elliotchance.vsql.vsql
 // the end. The views of the kinds aren't of a migration: they are made again
 // whenever they are not what this turnip has (see migrate).
 fn migrations() []fn (mut Db) ! {
-	return [migration_1, migration_2, migration_3, migration_4, migration_5, migration_6, migration_7, migration_8, migration_9, migration_10]
+	return [migration_1, migration_2, migration_3, migration_4, migration_5, migration_6, migration_7,
+		migration_8, migration_9, migration_10]
 }
 
 // migration_1 makes every table, and the default views of the app.
@@ -244,10 +245,11 @@ fn rename_words(text string, renames map[string]string) string {
 
 // file_fields are the fields of a mix (without mix_) that are of its audio
 // file, which start with file_ instead (see migration_7).
-const file_fields = ['path', 'format', 'bit_rate', 'sample_rate', 'channels', 'size', 'audio_modified_time',
-	'cue_modified_time', 'cue_path', 'cover', 'cover_format', 'cover_size', 'cover_width', 'cover_height',
-	'title', 'artist', 'album_artist', 'album', 'composer', 'genre', 'grouping', 'date', 'track_number',
-	'track_total', 'disc_number', 'disc_total', 'comment', 'duration']
+const file_fields = ['path', 'format', 'bit_rate', 'sample_rate', 'channels', 'size',
+	'audio_modified_time', 'cue_modified_time', 'cue_path', 'cover', 'cover_format', 'cover_size',
+	'cover_width', 'cover_height', 'title', 'artist', 'album_artist', 'album', 'composer', 'genre',
+	'grouping', 'date', 'track_number', 'track_total', 'disc_number', 'disc_total', 'comment',
+	'duration']
 
 // rename_file_fields is text with each field of a mix that is of its audio file
 // (see file_fields) as mix_ and its name, with file_ and its name instead.
@@ -291,7 +293,7 @@ fn split_label_parents(mut db Db) ! {
 	for row in db.query('SELECT name FROM labels_data')! {
 		name := row.get_string('NAME')!
 		label, parent := split_label_parent(name)
-		if parent != '' {
+		if label != '' && label != name {
 			written << [name, label, parent]
 		}
 	}
@@ -479,8 +481,21 @@ fn split_labels(text string) []string {
 // (its parent) in brackets after it, such as "COLORIZE (ENHANCED)", as the
 // label ("COLORIZE") and the parent ("ENHANCED"). A label that isn't written
 // that way is as it is, with no parent.
+//
+// Text that was read in the wrong encoding has a U+FFFD where it had a no-break
+// space, which is a space before the parent and nothing at the end, such as
+// "ARMIND\uFFFD" and "ASOT\uFFFD(ARMADA" (which lost its end as well).
 fn split_label_parent(written string) (string, string) {
-	text := written.trim_space()
+	mut text := written.trim_space()
+	for text.ends_with(unreadable) {
+		text = text[..text.len - unreadable.len].trim_space()
+	}
+	if text.contains(unreadable + '(') {
+		text = text.replace(unreadable + '(', ' (')
+		if !text.ends_with(')') {
+			text += ')'
+		}
+	}
 	if !text.ends_with(')') {
 		return text, ''
 	}
@@ -500,6 +515,27 @@ fn label_without_parent(written string) string {
 	label, _ := split_label_parent(written)
 
 	return label
+}
+
+// unreadable is U+FFFD, which is what a character that can't be read becomes.
+const unreadable = '\uFFFD'
+
+// clean_labels are the labels of a track (written together, see split_labels)
+// without their parents, once each, which is how they are in a tracklist and a
+// cue sheet.
+fn clean_labels(text string) string {
+	mut labels := []string{}
+	mut keys := map[string]bool{}
+	for one in split_labels(text) {
+		label := label_without_parent(one)
+		key := label.to_lower()
+		if label != '' && key !in keys {
+			keys[key] = true
+			labels << label
+		}
+	}
+
+	return labels.join(label_separator)
 }
 
 // add_track_label adds a label to the labels of a track, unless it has it

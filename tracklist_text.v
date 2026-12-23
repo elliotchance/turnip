@@ -96,7 +96,8 @@ fn known_starts(lines []TrackLine) []f64 {
 }
 
 // format_track_title is the title of a track as it's written in a tracklist
-// and a cue sheet: "Title (Version) [Label] {Comment}".
+// and a cue sheet: "Title (Version) [Label] {Comment}". The labels are without
+// their parents (see clean_labels).
 fn format_track_title(line TrackLine) string {
 	mut text := escape_track_text(shown_track_name(line.title))
 	// So that what it ends with isn't the version, the label or the comment.
@@ -104,9 +105,9 @@ fn format_track_title(line TrackLine) string {
 		text = text[..text.len - 1] + '\\' + text[text.len - 1..]
 	}
 	for part, brackets in {
-		line.version: '()'
-		line.label:   '[]'
-		line.comment: '{}'
+		line.version:             '()'
+		clean_labels(line.label): '[]'
+		line.comment:             '{}'
 	} {
 		if part.trim_space() != '' {
 			text += ' ${brackets[0..1]}${escape_brackets(part.trim_space(), brackets)}${brackets[1..2]}'
@@ -482,7 +483,7 @@ fn cue_with_tracks(existing string, audio_name string, mix CueMix, duration f64,
 		text << '  TRACK ${i + 1:02} AUDIO'
 		text << '    TITLE ${cue_quote(format_track_title(line))}'
 		// One REM LABEL for each label, which the title has together.
-		for label in split_labels(line.label) {
+		for label in split_labels(clean_labels(line.label)) {
 			text << cue_rems('    REM LABEL', label)
 		}
 		if line.comment.trim_space() != '' {

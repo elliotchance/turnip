@@ -1019,6 +1019,18 @@ to those tracks, in each of their cue sheets (an empty name takes it away from
 them). When the new name is a label already, the tracks have that one, and the
 row of the old name stays without them.
 
+A label is never written with the label that it's of (its parent): `[ARMIND
+(ARMADA)]` in a tracklist, a cue sheet or a page of 1001Tracklists is `ARMIND`.
+Tracklists that were saved before that can still have them, and
+
+```sh
+turnip labels -clean-parents [-dry-run] [--db path]
+```
+
+takes them away, in their cue sheets too. It also joins a label that ends with a
+character that can't be read (`ARMIND�`) with the one without it. With
+`-dry-run` it only lists what would be changed.
+
 ### turnip groupings
 
 ```sh

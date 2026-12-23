@@ -491,7 +491,7 @@ fn main() {
 // anywhere_flags are the flags that are true or false, which can be anywhere
 // in a command, as -set- can. Otherwise one after the query would be taken as
 // part of it.
-const anywhere_flags = ['dry-run', 'organize', 'force', 'remove']
+const anywhere_flags = ['dry-run', 'organize', 'force', 'remove', 'clean-parents']
 
 // value_flags are the flags that have a value (such as -port 8080 or
 // -port=8080), which stay where they are.
@@ -559,6 +559,16 @@ fn kind_command(kind Kind, sets []SetArg) cli.Command {
 			name:        'force'
 			description: 'With -remove, take a label away from the tracks that have it first, which writes their cue sheets.'
 		}
+		flags << cli.Flag{
+			flag:        .bool
+			name:        'clean-parents'
+			description: 'Take the parent away from each label that a tracklist has with it, such as "ARMIND (ARMADA)", which writes the cue sheets that have them.'
+		}
+		flags << cli.Flag{
+			flag:        .bool
+			name:        'dry-run'
+			description: 'With --clean-parents, only show what would be changed, without changing anything.'
+		}
 	}
 	if kind.name == 'mixes' {
 		flags << cli.Flag{
@@ -595,6 +605,29 @@ fn kind_command(kind Kind, sets []SetArg) cli.Command {
 				}
 				// Nothing is changed if nothing can be moved.
 				new_organizer(db_path)!
+			}
+			if kind.name == 'labels' {
+				clean := cmd.flags.get_bool('clean-parents')!
+				dry_run := cmd.flags.get_bool('dry-run')!
+				if dry_run && !clean {
+					return error('--dry-run is only with --clean-parents')
+				}
+				if clean {
+					if cmd.args.len > 0 || sets.len > 0 || cmd.flags.get_bool('remove')! {
+						return error('--clean-parents is of every label, and can not be with a query, -set- or -remove')
+					}
+					cleanup, writes := clean_label_parents(db_path, dry_run)!
+					for line in parent_cleanup_lines(cleanup, writes, dry_run) {
+						println(line)
+					}
+					if dry_run {
+						println('This was a dry run, so nothing was changed.')
+					}
+					if writes.failed.len > 0 {
+						exit(1)
+					}
+					return
+				}
 			}
 			check_given(cmd.args.join(' '))!
 			check_changes_all(kind, cmd.args, sets.len > 0, cmd.flags.get_bool('remove')!)!
