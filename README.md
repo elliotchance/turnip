@@ -1252,6 +1252,15 @@ The app changes something by running the same command as from a shell (see
 [Setting fields](#setting-fields)), so there is nothing that the app can do
 that the command can't.
 
+What something is has the same color on every page (in the lists, the tabs, the
+edit page and the tracklists): an artist is rose, a label is green, a version is
+blue, a genre is olive, a grouping is sand and a comment is orange. An `ID` (as
+the artist, the title or the version) is gray and in italics. Titles
+are the color of the text, but the tabs of mixes are teal and the tabs of tracks
+are indigo. In the lists, the dates and the numbers are gray. A
+name that is a link keeps its color, and is underlined when the mouse is over it.
+Purple is only the links in text, the addresses and the buttons.
+
 The ✏️ at the start of a row of any type opens a page with its fields. A field that is checked and has a
 value that is different from what it is now has a yellow border. The page is
 made from the `fields` table (see [Database](#database)): the fields are in the

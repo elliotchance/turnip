@@ -1129,7 +1129,7 @@ ${input}
 			}
 			html_row := '<div class="field">
 ${label}
-<div class="to">${input}${was}</div>
+<div${class_html('to', entity_class(field.column_name))}>${input}${was}</div>
 </div>'
 			// A number and its total are on one line, as "Track 3 / 12".
 			number := short.replace('_total', '_number')
@@ -1161,11 +1161,11 @@ ${details.join('\n')}
 	name := if bulk {
 		'${rows_of.len} ${if rows_of.len == 1 { kind.one } else { kind.name }}'
 	} else if kind.field_kind(kind.key) == .id {
-		'${shown_html_name(row[named_column(kind, 'artist')] or { row['track_artist'] })} – ${esc(row[named_column(kind, 'title')] or {
+		'<span class="of-artist">${shown_html_name(row[named_column(kind, 'artist')] or { row['track_artist'] })}</span> – ${esc(row[named_column(kind, 'title')] or {
 			row['track_title']
 		})}'
 	} else {
-		esc(target.key)
+		'<span${class_html(entity_class(kind.key))}>${esc(target.key)}</span>'
 	}
 	about := if bulk {
 		'Saving runs this command, which sets the fields that are checked of each of what the query lists, one at a time. It stops at the first that fails, and the ones before it stay changed:'
@@ -1433,7 +1433,7 @@ fn (app App) stream_organize(mut conn net.TcpConn, tabs Tabs, query string, from
 
 // shown_html_name is the name of an artist, or "ID" in italics without one.
 fn shown_html_name(name string) string {
-	return if name == '' { '<i>${unknown_name}</i>' } else { esc(name) }
+	return if name == '' { unknown_html } else { esc(name) }
 }
 
 // organize_section is the part of an edit page that moves the files after they
@@ -1556,8 +1556,9 @@ function trackLines(text) {
 	return text.split("\n").filter(function (line) { return line.trim() !== ""; }).map(trackKey).join("\n");
 }
 // trackSpans is the whole of a line in parts of what each is: time (or
-// estimated, if it is one), number, artist, version, label, comment, or "" for
-// the rest. A line that can not be read is all of it invalid.
+// estimated, if it is one), number, artist, version, label, comment, unknown (an
+// "ID" as the artist, the title or at the start of the version), or "" for the
+// rest. A line that can not be read is all of it invalid.
 function trackSpans(text) {
 	if (text.trim() === "") return [["", text]];
 	var invalid = [["invalid", text]];
@@ -1616,11 +1617,19 @@ function trackSpans(text) {
 		} else break;
 	}
 	if (is(end - 1, ")") && !take("(", ")", "version")) return invalid;
+	function isID(from, to) { return line.slice(from, to).trim().toLowerCase() === "id"; }
+	if (isID(titleAt, end)) found.unshift([titleAt, end, "unknown"]);
 	found.unshift(
 		[0, time.length, estimated ? "estimated" : "time"],
 		[parts[0].length, parts[0].length + parts[1].trimEnd().length, "number"],
-		[from, dash, "artist"]
+		[from, dash, isID(from, dash) ? "unknown" : "artist"]
 	);
+	found = found.flatMap(function (part) {
+		var id = part[2] === "version" && /^(\(\s*)id(?=\s*\)$| )/i.exec(line.slice(part[0], part[1]));
+		if (!id) return [part];
+		var at = part[0] + id[1].length;
+		return [[part[0], at, "version"], [at, at + 2, "unknown"], [at + 2, part[1], "version"]];
+	});
 	var spans = [];
 	var at = 0;
 	found.forEach(function (part) {
@@ -2602,6 +2611,43 @@ fn jump_address(jump Jump) string {
 	return '/views/new?type=${urllib.query_escape(jump.kind.name)}&name=${urllib.query_escape(name)}&q=${urllib.query_escape(jump.condition)}'
 }
 
+// entity_class is the class that has the color of what a column is, such as
+// of-artist, which is the same on every page. It's empty for a column that isn't
+// the name of anything that has a color.
+fn entity_class(column string) string {
+	return match column {
+		'artist_name', 'file_artist', 'file_album_artist', 'mix_artist', 'track_artist' {
+			'of-artist'
+		}
+		'track_version' {
+			'of-version'
+		}
+		'label_name', 'track_labels' {
+			'of-label'
+		}
+		'genre_name', 'file_genre', 'mix_genre' {
+			'of-genre'
+		}
+		'grouping_name', 'file_grouping' {
+			'of-grouping'
+		}
+		'file_comment' {
+			'of-comment'
+		}
+		else {
+			''
+		}
+	}
+}
+
+// class_html is the class attribute of an element, which it only has if any of
+// the classes isn't empty.
+fn class_html(classes ...string) string {
+	names := classes.filter(it != '')
+
+	return if names.len == 0 { '' } else { ' class="${names.join(' ')}"' }
+}
+
 // cell is a value of a row as a cell of the table. query is what the view
 // shows, which a link of a value lists the rows of that have it (see
 // with_condition). here is the address of the page, which is where the page
@@ -2642,7 +2688,7 @@ fn (t Tabs) cell(kind Kind, view View, query string, result QueryResult, row int
 		.labels {
 			// Each label lists what has it in the same view, and links to the
 			// label.
-			return '<td>${split_labels(text).map(fn [t, view, query] (label string) string {
+			return '<td${class_html(entity_class(name))}>${split_labels(text).map(fn [t, view, query] (label string) string {
 				return '<a href="${esc(query_address(view.path(), with_condition(query, label_condition(label))))}">${esc(label)}</a>${t.jump_html([
 					Jump{labels_kind, equals('label_name', label), label},
 				])}'
@@ -2651,7 +2697,7 @@ fn (t Tabs) cell(kind Kind, view View, query string, result QueryResult, row int
 		.genres {
 			// Each genre lists what has it in the same view, and links to the
 			// genre.
-			return '<td>${split_genres(text).map(fn [t, view, query] (genre string) string {
+			return '<td${class_html(entity_class(name))}>${split_genres(text).map(fn [t, view, query] (genre string) string {
 				return '<a href="${esc(query_address(view.path(), with_condition(query, genre_condition(genre))))}">${esc(genre)}</a>${t.jump_html([
 					Jump{genres_kind, equals('genre_name', genre), genre},
 				])}'
@@ -2664,7 +2710,7 @@ fn (t Tabs) cell(kind Kind, view View, query string, result QueryResult, row int
 	}
 
 	content := if field_kind == .name && text == '' {
-		'<i>${unknown_name}</i>'
+		unknown_html
 	} else if field_kind == .version {
 		version_html(text)
 	} else {
@@ -2672,10 +2718,12 @@ fn (t Tabs) cell(kind Kind, view View, query string, result QueryResult, row int
 		esc(kind.shown(name, result.rows[row][i]))
 	}
 	class := if field_kind.is_number() {
-		' class="number"'
+		'number'
+	} else if field_kind in [.date, .timestamp] || name.ends_with('_path') {
+		'detail'
 	} else if (name == kind.key && field_kind != .id) || name.ends_with('_title')
 		|| name == 'mix_name' || name == 'mix_display_name' {
-		' class="title"'
+		'title'
 	} else {
 		''
 	}
@@ -2687,7 +2735,7 @@ fn (t Tabs) cell(kind Kind, view View, query string, result QueryResult, row int
 		content
 	}
 
-	return '<td${class}>${linked}${t.jump_html(jumps(kind, result, row, name))}</td>'
+	return '<td${class_html(class, entity_class(name))}>${linked}${t.jump_html(jumps(kind, result, row, name))}</td>'
 }
 
 // can_be_empty is if a column of a view is text that can be empty (see
@@ -2765,6 +2813,17 @@ fn view_counts(views []View) map[string]int {
 	return counts
 }
 
+// type_class is the class that has the color of a type, which is the color of its
+// names (see entity_class). Mixes and tracks have one that is only of the type,
+// as their titles are the color of the text.
+fn type_class(name string) string {
+	return match name {
+		'mixes' { 'of-mix' }
+		'tracks' { 'of-track' }
+		else { entity_class('${name.trim_string_right('s')}_name') }
+	}
+}
+
 // shell is the HTML of a page of the app: the tabs, what is under them in the
 // header, and the content. The tab of the current view has a menu to change
 // it, and after the tabs is a menu that adds a view of a type.
@@ -2772,14 +2831,15 @@ fn (t Tabs) shell(title string, current string, header string, content string) s
 	mut links := []string{}
 	for view in t.views {
 		count := if view.id in t.counts { ' <span>(${t.counts[view.id]})</span>' } else { '' }
-		link := '<a href="${view.path()}">${esc(view.name)}${count}</a>'
+		class := type_class(view.kind)
+		link := '<a href="${view.path()}"${class_html(class)}>${esc(view.name)}${count}</a>'
 		links << if view.id == current {
-			'<div class="current">${link}${t.menu(view)}</div>'
+			'<div${class_html('current', class)}>${link}${t.menu(view)}</div>'
 		} else {
 			link
 		}
 	}
-	types := view_kinds.map('<button class="item" type="submit" name="type" value="${it}">${it.capitalize()}</button>').join('\n')
+	types := view_kinds.map('<button${class_html('item', type_class(it))} type="submit" name="type" value="${it}">${it.capitalize()}</button>').join('\n')
 
 	return '<!DOCTYPE html>
 <html lang="en">
@@ -3170,11 +3230,15 @@ ${rows.join('\n')}
 </table>')
 }
 
+// unknown_html is the "ID" of an artist, a title or a version that isn't known,
+// which has the same color for all of them.
+const unknown_html = '<i class="of-unknown">${unknown_name}</i>'
+
 // version_html is a version, with the "ID" of one that isn't known in italics.
 fn version_html(version string) string {
 	rest := unknown_version(version) or { return esc(version) }
 
-	return '<i>${unknown_name}</i>${esc(rest)}'
+	return '${unknown_html}${esc(rest)}'
 }
 
 const app_css = '
@@ -3188,13 +3252,19 @@ const app_css = '
 	--field: #ffffff;
 	--stripe: #f4f1eb;
 	--hover: #eadcf3;
-	--problem: #b3261e;
-	--track-artist: #6d4a9c;
-	--track-version: #2f6f8f;
-	--track-label: #1e6b2c;
-	--track-comment: #c2620a;
-	--track-love: #c62828;
-	--track-invalid: rgba(229, 57, 53, 0.22);
+	--problem: #c62828;
+	/* What each thing is, wherever it is shown (see entity_class). */
+	--artist: #a8365c;
+	--version: #2f6f8f;
+	--label: #1e6b2c;
+	--genre: #646b12;
+	--grouping: #7b5a3a;
+	--mix: #0f7468;
+	--track: #3d50b0;
+	--comment: #c2620a;
+	--unknown: #6f6a62;
+	--love: #c62828;
+	--invalid: rgba(229, 57, 53, 0.22);
 }
 @media (prefers-color-scheme: dark) {
 	:root {
@@ -3206,13 +3276,18 @@ const app_css = '
 		--field: #201f25;
 		--stripe: #1d1c21;
 		--hover: #352a42;
-		--problem: #f2b8b5;
-		--track-artist: #c3a6e6;
-		--track-version: #7fb2cc;
-		--track-label: #4f9a5c;
-		--track-comment: #f0954a;
-		--track-love: #ef5350;
-		--track-invalid: rgba(229, 57, 53, 0.35);
+		--problem: #ef5350;
+		--artist: #ec9fb4;
+		--version: #7fb2cc;
+		--label: #4f9a5c;
+		--genre: #b9bf6b;
+		--grouping: #c9ab8a;
+		--mix: #4fd1bd;
+		--track: #93a5f8;
+		--comment: #f0954a;
+		--unknown: #9a958c;
+		--love: #ef5350;
+		--invalid: rgba(229, 57, 53, 0.35);
 	}
 }
 * { box-sizing: border-box; }
@@ -3222,6 +3297,18 @@ body {
 	color: var(--fg);
 	font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
+a { color: var(--accent); }
+/* The types, as their titles are the color of the text. */
+.of-mix { --of: var(--mix); color: var(--of); }
+.of-track { --of: var(--track); color: var(--of); }
+.of-artist { --of: var(--artist); color: var(--of); }
+.of-version { --of: var(--version); color: var(--of); }
+.of-label { --of: var(--label); color: var(--of); }
+.of-genre { --of: var(--genre); color: var(--of); }
+.of-grouping { --of: var(--grouping); color: var(--of); }
+/* An "ID", whatever it is of. */
+.of-unknown { color: var(--unknown); }
+.of-comment { --of: var(--comment); color: var(--of); }
 header {
 	position: sticky;
 	top: 0;
@@ -3252,6 +3339,8 @@ nav a {
 }
 nav a:hover { color: var(--fg); }
 nav a.settings { margin-left: auto; }
+nav a[class^="of-"], nav a[class^="of-"]:hover, nav .current > a[class^="of-"] { color: var(--of); }
+nav a[class^="of-"] span { color: var(--muted); }
 /* On the page that changes fields, the fields are beside the tracklist, over
    what saves them. All of each is shown, so only the page scrolls. */
 body:has(.editing) header { padding-bottom: 0; }
@@ -3357,17 +3446,20 @@ main:has(.editing) { padding: 0; overflow: visible; }
 .edit.editing .lines-edit textarea::selection { color: transparent; background: rgba(120, 140, 255, 0.35); }
 .edit.editing .lines-edit .backdrop { overflow: hidden; pointer-events: none; }
 .edit.editing .lines-edit .backdrop pre { box-sizing: border-box; width: max-content; min-width: 100%; padding: 9px 11px 25px; color: var(--fg); }
-.edit.editing mark { color: inherit; background: rgba(212, 160, 23, 0.4); border-radius: 2px; }
+/* What is highlighted keeps the color of what it is, a bit nearer to that of
+   the text, so that it can be read on the highlight. */
+.edit.editing mark { color: color-mix(in srgb, currentColor 75%, var(--fg)); background: rgba(212, 160, 23, 0.16); box-shadow: inset 0 -2px #d4a017; border-radius: 2px 2px 0 0; }
 .edit.editing .tk-estimated, .edit.editing .tk-number { color: var(--muted); }
-.edit.editing .tk-artist { color: var(--track-artist); }
-.edit.editing .tk-version { color: var(--track-version); }
-.edit.editing .tk-label { color: var(--track-label); }
-.edit.editing .tk-comment { color: var(--track-comment); }
-.edit.editing .tk-love { color: var(--track-love); }
+.edit.editing .tk-artist { color: var(--artist); }
+.edit.editing .tk-version { color: var(--version); }
+.edit.editing .tk-label { color: var(--label); }
+.edit.editing .tk-unknown { font-style: italic; color: var(--unknown); }
+.edit.editing .tk-comment { color: var(--comment); }
+.edit.editing .tk-love { color: var(--love); }
 /* A line that can not be read is red to the end of the editor, even where it
    differs. */
-.edit.editing .tk-invalid { display: inline-block; min-width: 100%; vertical-align: top; background: var(--track-invalid); }
-.edit.editing .tk-invalid mark { background: none; }
+.edit.editing .tk-invalid { display: inline-block; min-width: 100%; vertical-align: top; background: var(--invalid); }
+.edit.editing .tk-invalid mark { background: none; box-shadow: none; }
 .edit.editing .changes { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .edit.editing .changes[hidden] { display: none; }
 .edit.editing .changes .title label { margin-left: auto; font-size: 13px; }
@@ -3407,7 +3499,7 @@ nav .current {
 	border: 1px solid var(--line);
 	border-bottom: 1px solid var(--bg);
 	border-radius: 6px 6px 0 0;
-	box-shadow: inset 0 2px 0 var(--accent);
+	box-shadow: inset 0 2px 0 var(--of);
 }
 nav .current > a { margin: 0; padding-right: 4px; border: 0; color: var(--fg); font-weight: 600; }
 /* A menu of the tabs, which opens under what it is for. */
@@ -3444,6 +3536,7 @@ details.menu .item {
 	border: 0;
 	border-radius: 4px;
 }
+details.menu .item[class*="of-"] { color: var(--of); }
 details.menu button.item:hover { background: var(--stripe); }
 details.menu span.item { color: var(--muted); }
 h1 {
@@ -3595,10 +3688,11 @@ table.rows tbody tr:hover { background: var(--hover); }
 table.rows td { border-bottom: 1px solid var(--line); }
 table.rows .number { text-align: right; font-variant-numeric: tabular-nums; }
 table.rows td.title { font-weight: 550; }
+table.rows td.number, table.rows td.detail { color: var(--muted); }
 table.rows td.find { width: 1px; }
 /* One address per line. */
 table.rows td.urls { padding-top: 4px; padding-bottom: 4px; font-size: 13px; line-height: 1.5; }
-table.rows td.urls a { color: var(--accent); }
+table.rows td.urls a { color: var(--accent); text-decoration: underline; }
 table.rows td.find a { font-size: 13px; margin: 0 4px; text-decoration: none; }
 table.rows a.jump { font-size: 11px; color: var(--muted); margin-left: 4px; white-space: nowrap; text-decoration: none; }
 table.rows a.jump:hover { color: var(--fg); }
@@ -3663,6 +3757,7 @@ pre.command, pre.problem {
 	border-radius: 6px;
 }
 .edit .field select { flex: none; }
+.edit .field .to[class*="of-"] :is(input[type=text], textarea) { color: var(--of); }
 .edit .field input.changed, .edit .field select.changed, .edit .field textarea.changed { border-color: #d4a017; box-shadow: 0 0 0 1px #d4a017; }
 .edit fieldset.organize { min-width: 0; }
 .edit pre.paths { max-width: 100%; margin: 4px 0 0; padding: 10px 12px; font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; overflow-x: auto; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
@@ -3706,7 +3801,7 @@ tr:hover button.heart:not(.on), tr:hover button.tick:not(.on) { opacity: 0.45; }
 button.heart:not(.on):hover, button.tick:not(.on):hover { filter: none; opacity: 0.6; }
 table.rows td.cover img { display: block; object-fit: cover; background: var(--stripe); }
 table.rows td a { color: inherit; text-decoration: none; }
-table.rows td a:hover { color: var(--accent); text-decoration: underline; }
+table.rows td a:hover { text-decoration: underline; }
 table.rows td.find a:hover { text-decoration: none; }
 '
 

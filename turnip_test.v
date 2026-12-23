@@ -609,7 +609,7 @@ fn test_view_page() {
 	// What is of another kind links to it after the value: the artist of a mix
 	// to the artist.
 	// It opens a new tab of them.
-	assert page.contains('<td><a href="${where(mixes, "file_artist = 'Sound Quelle'")}">Sound Quelle</a> <a class="jump" href="${jump(artists_kind, "artist_name = 'Sound Quelle'", 'Sound Quelle')}" title="A new tab of the artists that have it" rel="nofollow">↗</a></td>')
+	assert page.contains('<td class="of-artist"><a href="${where(mixes, "file_artist = 'Sound Quelle'")}">Sound Quelle</a> <a class="jump" href="${jump(artists_kind, "artist_name = 'Sound Quelle'", 'Sound Quelle')}" title="A new tab of the artists that have it" rel="nofollow">↗</a></td>')
 	assert jump_address(Jump{artists_kind, "artist_name = 'A & B'", 'A & B'}) == '/views/new?type=artists&name=Artists%3A+A+%26+B&q=artist_name+%3D+%27A+%26+B%27'
 	// A count lists what has as many, and links to what it counts: the count
 	// of the tracks of a mix to the tracks of its tracklist.
@@ -644,7 +644,8 @@ fn test_view_page() {
 	assert run.contains('<span class="status">1 row</span>')
 	assert !run.contains('>Reset</a>')
 	assert run.contains('&amp;from=${urllib_escape(mixes.path())}"')
-	assert run.contains('<a href="${mixes.path()}">Mixes <span>(1)</span></a>')
+	assert run.contains('<a href="${mixes.path()}" class="of-mix">Mixes <span>(1)</span></a>')
+	assert run.contains('<button class="item of-artist" type="submit" name="type" value="artists">Artists</button>')
 	saved := find_view(app.db_path, mixes.id)!
 	assert saved.query == query
 	assert saved.row_count or { -1 } == 1
@@ -659,7 +660,7 @@ fn test_view_page() {
 	// The other kinds.
 	genres := app.view_page(tabs, view('genres'), view('genres').query)
 	// The genre without a name is blank, and its count links to its mixes.
-	assert genres.contains('<td class="title"></td>') && !genres.contains('No genre')
+	assert genres.contains('<td class="title of-genre"></td>') && !genres.contains('No genre')
 	assert jumps_to(genres, mixes_kind, genre_condition(''))
 	assert genres.contains('<td class="number">1.5 KB</td>')
 	groupings := app.view_page(tabs, view('groupings'), view('groupings').query)
@@ -674,8 +675,8 @@ fn test_view_page() {
 	tracks_page := app.view_page(tabs, view('tracks'), view('tracks').query)
 	assert !tracks_page.contains('31111111</td>')
 	assert jumps_to(tracks_page, mixes_kind, track_mixes_condition('31111111'))
-	assert tracks_page.contains('<i>ID</i> Remix</a></td>')
-	assert tracks_page.contains('<i>ID</i></a></td>')
+	assert tracks_page.contains('<i class="of-unknown">ID</i> Remix</a></td>')
+	assert tracks_page.contains('<i class="of-unknown">ID</i></a></td>')
 	// The tracks of a grouping are the tracks of the tracklists of its mixes.
 	assert jumps_to(groupings, tracks_kind, grouping_tracks_condition('Colorcast'))
 	// An empty value isn't a link, but a name that isn't known is.
@@ -1259,7 +1260,7 @@ fn test_edit_page() {
 		'notes': 'New'
 	}, 'It went wrong')
 	assert grouping.status == '400 Bad Request'
-	assert grouping.body.contains('<h2>Colorcast</h2>')
+	assert grouping.body.contains('<h2><span class="of-grouping">Colorcast</span></h2>')
 	assert !grouping.body.contains('<legend>Audio files</legend>')
 	assert grouping.body.contains('Setting it changes the files of its mixes.')
 	assert grouping.body.contains('<input type="text" name="name" value="Colorcast" autocomplete="off">')
@@ -1267,7 +1268,7 @@ fn test_edit_page() {
 	assert grouping.body.contains('It went wrong')
 	assert grouping.body.contains('&#34;grouping_name = &#39;Colorcast&#39;&#34;')
 	// The one without a name, and a track, which has nothing of the files.
-	assert app.edit_page(tabs, genres_kind, EditTarget{ key: '' }, '', map[string]string{}, '').body.contains('<h2></h2>')
+	assert app.edit_page(tabs, genres_kind, EditTarget{ key: '' }, '', map[string]string{}, '').body.contains('<h2><span class="of-genre"></span></h2>')
 	track := app.edit_page(tabs, tracks_kind, EditTarget{ key: '31111111' }, '', map[string]string{}, '')
 	assert track.body.contains('Setting it does not change any file.')
 	assert !track.body.contains('<span class="tag"')
@@ -1627,7 +1628,7 @@ fn test_unknown_version() {
 	assert unknown_version('Ideal Mix') == none
 	assert unknown_version('Dub Mix') == none
 
-	assert version_html('ID Remix') == '<i>ID</i> Remix'
+	assert version_html('ID Remix') == '<i class="of-unknown">ID</i> Remix'
 	assert version_html('A & B Remix') == 'A &amp; B Remix'
 	assert version_html('') == ''
 }
@@ -5025,6 +5026,30 @@ fn has_node() bool {
 	return os.exists_in_system_path('node')
 }
 
+// What something is has the same color on every page.
+fn test_entity_class() {
+	assert entity_class('file_artist') == 'of-artist' && entity_class('track_artist') == 'of-artist'
+	assert entity_class('track_labels') == entity_class('label_name')
+	assert entity_class('file_genre') == entity_class('genre_name')
+	assert entity_class('file_grouping') == entity_class('grouping_name')
+	assert entity_class('file_title') == '' && entity_class('artist_track_count') == ''
+	// Each is a column of a kind, and has a color in both themes.
+	for kind in kinds {
+		for field in kind.fields {
+			class := entity_class(field.name)
+			if class != '' {
+				name := class.all_after('of-')
+				assert app_css.count('\t--${name}: #') == 2
+				assert app_css.contains('.${class} { --of: var(--${name});')
+			}
+		}
+	}
+	// So does the tab of each type.
+	assert view_kinds.map(type_class(it)) == ['of-genre', 'of-grouping', 'of-artist', 'of-label',
+		'of-mix', 'of-track']
+	assert class_html('', '') == '' && class_html('title', '', 'of-genre') == ' class="title of-genre"'
+}
+
 fn test_tracklist_js_spans() {
 	if !has_node() {
 		return
@@ -5046,6 +5071,9 @@ fn test_tracklist_js_spans() {
 		'1. A - B L]':                                           'invalid:1. A - B L]'
 		'3. ':                                                   'invalid:3. '
 		'  ':                                                    '  '
+		'1. ID - ID (ID Remix) [ID]':                            'number:1.| |unknown:ID| - |unknown:ID| |version:(|unknown:ID|version: Remix)| |label:[ID]'
+		'1. A - B (id)':                                         'number:1.| |artist:A| - B |version:(|unknown:id|version:)'
+		'1. IDA - Idea (Idea Remix)':                            'number:1.| |artist:IDA| - Idea |version:(Idea Remix)'
 	}
 	for line, wanted in lines {
 		code := 'console.log("^" + trackSpans(${json2.encode(line)}).map(function (s) { return (s[0] ? s[0] + ":" : "") + s[1]; }).join("|") + "$");'
@@ -5061,7 +5089,12 @@ fn test_tracklist_js_spans() {
 				return if found.len == 0 { '' } else { found[0].all_after(':') }
 			}
 			assert part('label').trim('[]') == track.label
-			assert part('version').trim('()').trim_space() == track.version.trim('()')
+			if wanted.contains('unknown:') {
+				assert track.artist == '' || track.title == '' || unknown_version(track.version) != none
+			} else {
+				assert part('version').trim('()').trim_space() == track.version.trim('()')
+				assert track.artist != '' && track.title != '' && unknown_version(track.version) == none
+			}
 			assert part('comment').trim('{}') == track.comment
 		} else {
 			assert wanted.starts_with('invalid:') || line.trim_space() == ''
