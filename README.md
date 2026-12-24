@@ -178,8 +178,8 @@ turnip mixes "SELECT mix_artist, mix_title, mix_duration FROM mixes WHERE mix_ar
 
 ```text
 MIX_ARTIST      MIX_TITLE          MIX_DURATION
-Above & Beyond  Group Therapy 699          2:01
-Above & Beyond  Group Therapy 697          2:00
+Above & Beyond  Group Therapy 699       2:01:00
+Above & Beyond  Group Therapy 697       2:00:00
 ```
 
 There is a type of thing for each table that is listed, and each has a command
@@ -251,9 +251,10 @@ key.
 
 Only a query that reads is run, so nothing can be changed with one. The type of
 the command is what decides how the values are shown: a duration is seconds in
-the database and `H:MM` when it's listed, a size is bytes and is listed as `MB`
-or `GB`, and what is loved is a ♥. A column that isn't a field of the type (such
-as `COUNT(*)`) is shown as it is.
+the database and `H:MM:SS` when it's listed, a size is bytes and is listed as
+`MB` or `GB`, and what is loved is a ♥. A column that isn't a field of the type
+(such as `COUNT(*)`) is shown as it is, except that one whose name ends with
+`duration` is a duration, such as `SUM(file_duration) AS total_duration`.
 
 Some things to know:
 
@@ -329,7 +330,7 @@ its column:
 | `number`         | A number                                                          |
 | `date`           | `YYYY`, `YYYY-MM` or `YYYY-MM-DD`                                 |
 | `timestamp`      | Seconds since 1970, which are shown as a local date and time      |
-| `duration`       | Seconds, which are shown as `H:MM`                                |
+| `duration`       | Seconds, which are shown as `H:MM:SS`                             |
 | `size`           | Bytes, which are shown as `MB` or `GB`                            |
 | `heart`          | True or false, which is a heart                                   |
 | `tick`           | True or false, which is a tick                                    |
@@ -358,9 +359,9 @@ that it's in:
 
 ```text
    MIX_ID    MIX_GROUPING  MIX_TRACK_NUMBER  MIX_ARTIST    MIX_TITLE                MIX_DATE  MIX_GENRE            MIX_DURATION  MIX_TRACK_COUNT  MIX_LISTENED_TIME
-   1cc2c983  Colorcast                  291  Sound Quelle  Colorcast 291            2026              Melodic Progressive          0:56                   2026-10-27
-♥  1eed0da5  Colorcast                  292  Jack Willard  Colorcast 292            2026              Melodic Progressive          1:04
-   1d669315                               1  Sophie Sugar  2010-05-07 Symphony #10  2010-05-07        Mixes/Symphony               1:00               13
+   1cc2c983  Colorcast                  291  Sound Quelle  Colorcast 291            2026              Melodic Progressive       0:56:00                   2026-10-27
+♥  1eed0da5  Colorcast                  292  Jack Willard  Colorcast 292            2026              Melodic Progressive       1:04:00
+   1d669315                               1  Sophie Sugar  2010-05-07 Symphony #10  2010-05-07        Mixes/Symphony            1:00:00               13
 ```
 
 A sync gives a mix its date (`mix_date`) in order:
@@ -436,7 +437,7 @@ line. They're calculated from the tables of addresses (see
 any.
 
 Every count of mixes or tracks (other than `url_count`) has a duration next to
-it, which is how long what it counts is together, in seconds (shown as H:MM),
+it, which is how long what it counts is together, in seconds (shown as H:MM:SS),
 such as `grouping_mix_duration` for `grouping_mix_count`. A duration of mixes
 adds up how long the mixes are (`mix_listened_duration` is the duration of the
 mix for each listen), and a duration of tracks adds up how long the tracks play
@@ -482,9 +483,9 @@ turnip mixes "mix_artist LIKE '%Above%' AND mix_title LIKE '%69%'" -set-loved=tr
 
 ```text
    MIX_ID    MIX_GROUPING  MIX_TRACK_NUMBER  MIX_ARTIST      MIX_TITLE          MIX_DATE  MIX_GENRE  MIX_DURATION  MIX_TRACK_COUNT  MIX_LISTENED_TIME
-♥  1f33ebba                             697  Above & Beyond  Group Therapy 697  2026              Trance             2:00
-♥  1f7a601a                             698  Above & Beyond  Group Therapy 698  2026              Trance             2:00
-♥  1c04acda                             699  Above & Beyond  Group Therapy 699  2026              Trance             2:01
+♥  1f33ebba                             697  Above & Beyond  Group Therapy 697  2026              Trance          2:00:00
+♥  1f7a601a                             698  Above & Beyond  Group Therapy 698  2026              Trance          2:00:00
+♥  1c04acda                             699  Above & Beyond  Group Therapy 699  2026              Trance          2:01:00
 
 3 mixes changed
 ```
@@ -497,7 +498,7 @@ with how many are done and how long the rest will take (and how long it took at
 the end):
 
 ```text
-Updating [██████░░░░░░░░░░░░░░░░░░] 3/15 20% 0:12 left
+Updating [██████░░░░░░░░░░░░░░░░░░] 3/15 20% 0:00:12 left
 ```
 
 In a terminal it's one line that changes, and otherwise it's a line for each.
@@ -655,7 +656,7 @@ turnip mixes "mix_id = '1f7a601a'" -set-title="Group Therapy 698 !" -set-compose
 ```text
 [1/1] updated /Users/me/mixes/Above & Beyond - Group Therapy 698.mp3
    ID        GROUPING  TRACK_NUMBER  ARTIST          TITLE                DATE  GENRE   DURATION  TRACK_COUNT  LISTENED_TIME
-♥  1f7a601a                     698  Above & Beyond  Group Therapy 698 !  2026          Trance      2:00
+♥  1f7a601a                     698  Above & Beyond  Group Therapy 698 !  2026          Trance   2:00:00
 
 1 mix changed
 ```
@@ -739,22 +740,22 @@ What can't be set is the ID, path and duration of a mix, and its cover art.
 The `tracklist` of a mix is its tracks as text, one per line:
 
 ```text
-[HH:MM:SS] #. Artist - Title (Version) [Label] {Comment}
+[H:MM:SS] #. Artist - Title (Version) [Label] {Comment}
 ```
 
 ```text
-[00:00:00] 1. Symphony - Intro
-[00:12:00] 2. Yenn - Monzen (Stoneface & Terminal Remix) [Armind] {Tune of the Week}
+[0:00:00] 1. Symphony - Intro
+[0:12:00] 2. Yenn - Monzen (Stoneface & Terminal Remix) [Armind] {Tune of the Week}
 3. Joel Gershom - Purple Sunset (Dallaz Project Remix)
-[00:09:45] 4. Iva Vanevski & Saturn 6 - Dream of You
+[0:09:45] 4. Iva Vanevski & Saturn 6 - Dream of You
 ```
 
 - The time is where the track starts. A track whose time isn't known has none,
   and its time is estimated (see below). An estimated time is written with a
-  `~`, such as `[~00:05:30]`, so every track shows a time. It's only an
+  `~`, such as `[~0:05:30]`, so every track shows a time. It's only an
   estimate, so it's estimated again when the tracklist is saved. When any are
   estimated, the times that are known have a space in the same place, such as
-  `[ 00:05:30]`, so that they all line up. Replacing the `~` with a space (or
+  `[ 0:05:30]`, so that they all line up. Replacing the `~` with a space (or
   taking it out) makes it a time that is known.
 - The number is only to read it. The tracks are numbered from 1 in their order
   whatever the numbers are, and it can be left out. It's written with zeros in
@@ -1328,7 +1329,7 @@ after asking to be sure.
 
 "Save" runs that command and goes back to where the row was, and what the
 command said is shown if it fails. While it runs, the page shows how many mixes
-have been written with a bar, such as "Updating 3 of 15, 0:12 left", as a bulk
+have been written with a bar, such as "Updating 3 of 15, 0:00:12 left", as a bulk
 edit can take a while. "Cancel" goes back without changing anything.
 
 "Bulk edit…" at the top of a view opens the same page for all of the rows of the
@@ -1693,12 +1694,12 @@ grouping), or what the page has (such as `${import_url}`).
 | `${import_grouping}`    | The source that the name has, which is the radio show or the event, such as `Colorcast` (rather than a stage or a venue that the title also links to, such as `A State Of Trance` of `Arctic Moon @ Who's Afraid Of 138?! Stage, A State Of Trance 600 The Expedition, Brabanthallen Den Bosch, Netherlands`), or else the first source, or the name of its alias (see `-set-1001tracklists-source-aliases`). |
 | `${import_genre}`       | The styles of music, one per line, such as `Trance` and `Progressive` of `Trance, Progressive`. |
 | `${import_track_count}` | How many tracks it has. |
-| `${import_tracklist}`   | The tracks as a [tracklist](#tracklist), such as `[01:02:03] 7. Artist - Title (Version) [Label]` (a track without a time on the site has the known time of the same track in the tracklist the mix has now, or else an estimate. The tracks of both are lined up in their order, passing over any that only one has (such as an intro), and the artists and titles only have to be alike (most of their words), as `feat.`, `ft.` and spellings differ such as `[~01:02:03]`). |
+| `${import_tracklist}`   | The tracks as a [tracklist](#tracklist), such as `[1:02:03] 7. Artist - Title (Version) [Label]` (a track without a time on the site has the known time of the same track in the tracklist the mix has now, or else an estimate. The tracks of both are lined up in their order, passing over any that only one has (such as an intro), and the artists and titles only have to be alike (most of their words), as `feat.`, `ft.` and spellings differ such as `[~1:02:03]`). |
 | `${import_title}`       | The whole title of the tracklist as it is, such as `Sound Quelle - Colorcast 291 2026-10-15`. |
 | `${import_url}`         | The address of the page of the tracklist. |
 | `${import_short_link}`  | The short link of the tracklist, such as `https://1001.tl/1u7zqrvk`. |
 | `${import_artwork}`     | The address of the image of the artwork. |
-| `${import_duration}`    | How long it is, as the site shows it, such as `1:59:47`. |
+| `${import_duration}`    | How long it is, such as `1:59:47`. |
 
 ### Expressions
 
@@ -1970,7 +1971,7 @@ Shows the totals of everything in the database:
 
 ```text
 Mixes:      47
-Duration:   63:41 (2.7 days)
+Duration:   63:41:12 (2.7 days)
 Size:       7.9 GB
 Artists:    14
 Groupings:  1
@@ -2298,9 +2299,9 @@ newer turnip is refused. There are ten migrations so far:
    zeros in front of them (such as `01.` in a mix of 10 or more tracks) to line
    up.
 4. Writes the text of every tracklist again, so that a time that was estimated
-   is in it, such as `[~00:05:30]`.
+   is in it, such as `[~0:05:30]`.
 5. Writes the text of every tracklist again, so that where any times are
-   estimated, the others have a space to line up, such as `[ 00:05:30]`.
+   estimated, the others have a space to line up, such as `[ 0:05:30]`.
 6. Gives a label a parent, so a label written as `COLORIZE (ENHANCED)` is
    `COLORIZE` with the parent `ENHANCED`.
 7. Renames the fields of the audio file of a mix to start with `file_` (such

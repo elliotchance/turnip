@@ -4,13 +4,13 @@ import math
 
 // A tracklist is written as text, one track per line:
 //
-//   [HH:MM:SS] #. Artist - Title (Version) [Label] {Comment}
+//   [H:MM:SS] #. Artist - Title (Version) [Label] {Comment}
 //
 // The time is where the track starts, which is left out for a track whose
 // time isn't known (see estimate_starts). One that was estimated is written
-// [~HH:MM:SS], and is estimated again when it's written to a cue sheet, so a
+// [~H:MM:SS], and is estimated again when it's written to a cue sheet, so a
 // time is only known when it has no "~". When any are estimated, the others are
-// written [ HH:MM:SS] so that they line up (which is the same as without the
+// written [ H:MM:SS] so that they line up (which is the same as without the
 // space), so a "~" that is replaced by a space is a time that is known. The number is only to read it: the
 // tracks are numbered from 1 in their order whatever it is, and it can be left
 // out. " - "
@@ -67,8 +67,8 @@ fn format_track_line(number int, width int, padded bool, line TrackLine) string 
 }
 
 // format_track_start is the time of a track as it starts its line, with a
-// space after it, which is "[~HH:MM:SS] " for an estimate and nothing for a
-// track whose time isn't known. A time that is known is "[ HH:MM:SS] " when
+// space after it, which is "[~H:MM:SS] " for an estimate and nothing for a
+// track whose time isn't known. A time that is known is "[ H:MM:SS] " when
 // padded, to line up with the estimates.
 fn format_track_start(line TrackLine, padded bool) string {
 	if line.start < 0 {
@@ -152,11 +152,12 @@ fn escape_brackets(text string, brackets string) string {
 		'\\' + brackets[1..2])
 }
 
-// format_hms is seconds as HH:MM:SS.
+// format_hms is seconds as H:MM:SS, which is how every duration and time of a
+// track is written.
 fn format_hms(seconds f64) string {
 	s := int(math.floor(seconds))
 
-	return '${s / 3600:02}:${s % 3600 / 60:02}:${s % 60:02}'
+	return '${s / 3600}:${s % 3600 / 60:02}:${s % 60:02}'
 }
 
 // parse_hms is the seconds of H:MM:SS or M:SS (where the first can be any
@@ -165,7 +166,7 @@ fn parse_hms(text string) !f64 {
 	parts := text.split(':')
 	if parts.len !in [2, 3] || !parts.all(it != '' && all_digits(it))
 		|| parts[1..].any(it.len != 2 || it.int() > 59) {
-		return error('"${text}" is not a time, it is HH:MM:SS')
+		return error('"${text}" is not a time, it is H:MM:SS')
 	}
 	mut seconds := 0
 	for part in parts {

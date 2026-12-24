@@ -63,23 +63,12 @@ fn progress_line(label string, done int, total int, took time.Duration) string {
 	bar := progress_done.repeat(filled) + progress_left.repeat(progress_width - filled)
 	mut line := '${label} [${bar}] ${done}/${total} ${int(fraction * 100)}%'
 	if done >= total {
-		line += ' ${short_duration(took)}'
+		line += ' ${format_hms(took.seconds())}'
 	} else if done > 0 {
-		line += ' ${short_duration(took * (total - done) / done)} left'
+		line += ' ${format_hms(took.seconds() * (total - done) / done)} left'
 	}
 
 	return line
-}
-
-// short_duration is a time as minutes and seconds (such as 1:05), with hours
-// when it has them (such as 1:02:05).
-fn short_duration(d time.Duration) string {
-	seconds := int(d.seconds())
-	if seconds >= 3600 {
-		return '${seconds / 3600}:${(seconds / 60 % 60):02}:${(seconds % 60):02}'
-	}
-
-	return '${seconds / 60}:${(seconds % 60):02}'
 }
 
 // ProgressLine is a line of progress (see progress_line), decoded.
@@ -87,7 +76,7 @@ struct ProgressLine {
 	label string
 	done  int
 	total int
-	// time is how long the rest will take (such as "0:12 left") or how long
+	// time is how long the rest will take (such as "0:00:12 left") or how long
 	// it took, which a line doesn't have before the first is done.
 	time string
 }

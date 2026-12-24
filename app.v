@@ -1041,7 +1041,12 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 			// What is enabled is by the name that sets it.
 			short := field.short_name()
 			checked := short in enabled
-			current := common or { '' }
+			current := if field.type_name == 'duration' {
+				// The seconds are written as they're shown, which can be set.
+				if text := common { kind.shown(name, Cell{ text: text }) } else { '' }
+			} else {
+				common or { '' }
+			}
 			// A cover is set to an image, not to the ID that it has.
 			value := if checked {
 				enabled[short]
@@ -1085,7 +1090,7 @@ fn (app App) edit_page(tabs Tabs, kind Kind, target EditTarget, from string, ena
 				tracks = '<fieldset aria-label="Tracklist">
 <div class="field tracklist" data-loved="${loved}">
 <div class="title">${label}${differ}<span class="hint">[time] number. Artist - Title (Version) [Label] {Comment}</span>
-<details class="menu info"><summary title="How to write a tracklist" aria-label="How to write a tracklist">ⓘ</summary><div><p>One track per line, as <code>[HH:MM:SS] 1. Artist - Title (Version) [Label] {Comment}</code>, where the version, the label and the comment are each left out without one. The time is left out where it is not known, and it is then estimated. An estimated time is written <code>[~HH:MM:SS]</code>, and is estimated again when it is saved, so replace the <code>~</code> with a space for a time that is known. When any are estimated, the others are <code>[ HH:MM:SS]</code> to line up. The numbers are only to read it: the tracks are numbered from 1 in their order. Each track is compared to the one that it is now, wherever it is, with what differs highlighted (but not its number), and the changes are listed under it. An empty line is nothing. A <code> - </code> in a name is written <code> \\- </code>, and a <code>\\</code> makes the character after it only that character. Setting it writes the cue sheet of the mix (a new one next to the file without one) and replaces its tracks.</p></div></details></div>
+<details class="menu info"><summary title="How to write a tracklist" aria-label="How to write a tracklist">ⓘ</summary><div><p>One track per line, as <code>[H:MM:SS] 1. Artist - Title (Version) [Label] {Comment}</code>, where the version, the label and the comment are each left out without one. The time is left out where it is not known, and it is then estimated. An estimated time is written <code>[~H:MM:SS]</code>, and is estimated again when it is saved, so replace the <code>~</code> with a space for a time that is known. When any are estimated, the others are <code>[ H:MM:SS]</code> to line up. The numbers are only to read it: the tracks are numbered from 1 in their order. Each track is compared to the one that it is now, wherever it is, with what differs highlighted (but not its number), and the changes are listed under it. An empty line is nothing. A <code> - </code> in a name is written <code> \\- </code>, and a <code>\\</code> makes the character after it only that character. Setting it writes the cue sheet of the mix (a new one next to the file without one) and replaces its tracks.</p></div></details></div>
 ${input}
 <div class="changes" id="changes" hidden>
 <div class="title"><span class="about"></span><label title="Also the tracks that are the same, to see if the tracks are lined up"><input type="checkbox" id="all-lines"> Show all lines</label></div>
@@ -1545,10 +1550,11 @@ function trackParts(line) {
 	return [parts[1], parts[2] || "", parts[3]];
 }
 // trackKey is what a line is when it is saved: without its number (as the
-// tracks are numbered in their order) or the spaces around its parts.
+// tracks are numbered in their order), the spaces around its parts or a zero in
+// front of the hours.
 function trackKey(line) {
 	var parts = trackParts(line);
-	return parts[0].replace(/\s/g, "") + " " + parts[2].trim();
+	return parts[0].replace(/\s/g, "").replace(/^(\[~?)0+(?=[0-9]+:[0-9]+:)/, "$1") + " " + parts[2].trim();
 }
 // trackLines is what a tracklist is when it is saved, where an empty line is
 // nothing.

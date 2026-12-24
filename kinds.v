@@ -1,6 +1,7 @@
 module main
 
 import math
+import strconv
 import strings
 import time
 import term
@@ -29,7 +30,7 @@ enum FieldKind {
 	// timestamp is seconds since 1970, which are shown as a local date and
 	// time.
 	timestamp
-	// duration is seconds that are shown as H:MM.
+	// duration is seconds that are shown as H:MM:SS.
 	duration
 	// size is bytes.
 	size
@@ -129,7 +130,7 @@ const mixes_kind = Kind{
 		Field{'file_cover', .cover, 'Its cover art, as the ID of its cover in the covers table, which is a small copy of it. The app shows the image. It is set to an image (a JPEG or a PNG, or another that is made a JPEG, such as a WebP) from a file or an address, such as -set-cover=~/art.jpg, which is written to the file, and an empty value removes it.'},
 		Field{'mix_id', .id, 'The ID of the mix, which never changes. In the app it is the Edit link.'},
 		Field{'file_grouping', .text, 'The grouping, such as the radio show that it is an episode of.'},
-		Field{'mix_tracklist', .textbox, 'Its tracklist, one track per line, such as "[00:05:30] 2. Artist - Title (Version) [Label] {Comment}". An estimated time is written "[~00:05:30]", and one that is left out is estimated. Setting it writes its cue sheet (a new one next to the file without one), and the tracks are numbered from 1 in their order.'},
+		Field{'mix_tracklist', .textbox, 'Its tracklist, one track per line, such as "[0:05:30] 2. Artist - Title (Version) [Label] {Comment}". An estimated time is written "[~0:05:30]", and one that is left out is estimated. Setting it writes its cue sheet (a new one next to the file without one), and the tracks are numbered from 1 in their order.'},
 		Field{'mix_episode', .text, 'The episode of its grouping, such as 291. It can be any text. This only exists in the database.'},
 		Field{'mix_location', .text, 'Where it was played, such as "Ziggo Dome Amsterdam, Netherlands". It can be any text. This only exists in the database.'},
 		Field{'file_track_number', .number, 'The track number.'},
@@ -145,7 +146,7 @@ const mixes_kind = Kind{
 		Field{'mix_date', .date, 'The date of the mix as YYYY, YYYY-MM or YYYY-MM-DD, as it was imported, whatever the tag of its file is. This only exists in the database.'},
 		Field{'mix_source', .text, 'The source of the mix, such as the radio show that it is an episode of, as it was imported, whatever the grouping of its file is. This only exists in the database.'},
 		Field{'mix_genre', .text, 'The genres of the mix, such as "Trance, Progressive House", as they were imported, whatever the tag of its file is. This only exists in the database.'},
-		Field{'mix_duration', .duration, 'How long the mix is as it was imported, in seconds (shown as H:MM), which is set from a time such as 1:59:47. It is not the duration of the file (see file_duration). This only exists in the database.'},
+		Field{'mix_duration', .duration, 'How long the mix is as it was imported, in seconds (shown as H:MM:SS), which is set from a time such as 1:59:47. It is not the duration of the file (see file_duration). This only exists in the database.'},
 		Field{'mix_new_path', .text, 'Where turnip organize would move the file to, from the root directory and the file name in the settings. It is the same as file_path when the file is already there, and empty when the root directory is not set. It is calculated whenever the mixes or those settings change.'},
 		Field{'mix_display_name', .text, 'What the mix is shown as: its title, or else its whole title, or else the title of its file, or else where its file is.'},
 		Field{'file_album', .text, 'The album.'},
@@ -154,12 +155,12 @@ const mixes_kind = Kind{
 		Field{'file_genre', .genres, 'The genres, such as "Trance, Progressive House". A tag can have several values, which are each a genre, and so is each part of a value between commas. Each is a genre of its own (see the genres).'},
 		Field{'file_comment', .textbox, 'The comment.'},
 		Field{'file_composer', .text, 'The composer.'},
-		Field{'file_duration', .duration, 'How long it is in seconds, which is shown as H:MM.'},
+		Field{'file_duration', .duration, 'How long it is in seconds, which is shown as H:MM:SS.'},
 		Field{'mix_track_count', .number, 'How many tracks its tracklist (the cue sheet) has, which is 0 without one.'},
-		Field{'mix_track_duration', .duration, 'How long the tracks of its tracklist play for, in seconds (shown as H:MM), which is its duration from the start of the first track, and 0 without a tracklist.'},
+		Field{'mix_track_duration', .duration, 'How long the tracks of its tracklist play for, in seconds (shown as H:MM:SS), which is its duration from the start of the first track, and 0 without a tracklist.'},
 		Field{'mix_listened_time', .date, 'The date that it was last listened to, which is empty if it never was.'},
 		Field{'mix_listened_count', .number, 'How many times it was listened to.'},
-		Field{'mix_listened_duration', .duration, 'How long it has been listened to, in seconds (shown as H:MM), which is its duration for each time that it was listened to.'},
+		Field{'mix_listened_duration', .duration, 'How long it has been listened to, in seconds (shown as H:MM:SS), which is its duration for each time that it was listened to.'},
 		Field{'mix_listened', .listened, 'If it was ever listened to. In the app it is a tick that adds a listen, and changes them once it has any. It is set to true (a listen now), a date (a listen on that day), undo (removes the last listen) or false (removes all of them).'},
 		Field{'file_path', .text, 'Where the file is.'},
 		Field{'file_format', .text, 'The format of the audio, such as mp3.'},
@@ -198,9 +199,9 @@ const genres_kind = Kind{
 		Field{'genre_loved', .loved, love_description},
 		Field{'genre_name', .text, 'The name of the genre, which is empty for the mixes that have no genre.'},
 		Field{'genre_mix_count', .number, 'How many mixes have the genre.'},
-		Field{'genre_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM).'},
+		Field{'genre_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM:SS).'},
 		Field{'genre_listened_count', .number, 'How many of those mixes have been listened to.'},
-		Field{'genre_listened_duration', .duration, 'How long those mixes that have been listened to are together, in seconds (shown as H:MM).'},
+		Field{'genre_listened_duration', .duration, 'How long those mixes that have been listened to are together, in seconds (shown as H:MM:SS).'},
 		Field{'genre_size', .size, 'The size of the files of those mixes, in bytes.'},
 		Field{'genre_url_count', .number, url_count_description},
 		Field{'genre_urls', .urls, urls_description},
@@ -225,11 +226,11 @@ const groupings_kind = Kind{
 		Field{'grouping_earliest_date', .date, 'The first date of its mixes.'},
 		Field{'grouping_latest_date', .date, 'The last date of its mixes.'},
 		Field{'grouping_mix_count', .number, 'How many mixes have the grouping.'},
-		Field{'grouping_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM).'},
+		Field{'grouping_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM:SS).'},
 		Field{'grouping_listened_count', .number, 'How many of those mixes have been listened to.'},
-		Field{'grouping_listened_duration', .duration, 'How long those mixes that have been listened to are together, in seconds (shown as H:MM).'},
+		Field{'grouping_listened_duration', .duration, 'How long those mixes that have been listened to are together, in seconds (shown as H:MM:SS).'},
 		Field{'grouping_track_count', .number, 'How many tracks are in the tracklists of those mixes, where the same track in several of them is one.'},
-		Field{'grouping_track_duration', .duration, 'How long the tracks in the tracklists of those mixes play for together, in seconds (shown as H:MM), where a track in several of them counts each time.'},
+		Field{'grouping_track_duration', .duration, 'How long the tracks in the tracklists of those mixes play for together, in seconds (shown as H:MM:SS), where a track in several of them counts each time.'},
 		Field{'grouping_size', .size, 'The size of the files of those mixes, in bytes.'},
 		Field{'grouping_notes', .textbox, notes_description},
 		Field{'grouping_url_count', .number, url_count_description},
@@ -256,9 +257,9 @@ const artists_kind = Kind{
 		Field{'artist_loved', .loved, love_description},
 		Field{'artist_name', .text, 'The name of the artist, as it was first written.'},
 		Field{'artist_mix_count', .number, 'How many mixes have the artist, as their artist or their album artist.'},
-		Field{'artist_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM).'},
+		Field{'artist_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM:SS).'},
 		Field{'artist_track_count', .number, 'How many tracks have the artist.'},
-		Field{'artist_track_duration', .duration, 'How long those tracks play for in the tracklists of the mixes together, in seconds (shown as H:MM), where a track in several of them counts each time.'},
+		Field{'artist_track_duration', .duration, 'How long those tracks play for in the tracklists of the mixes together, in seconds (shown as H:MM:SS), where a track in several of them counts each time.'},
 		Field{'artist_notes', .textbox, notes_description},
 		Field{'artist_url_count', .number, url_count_description},
 		Field{'artist_urls', .urls, urls_description},
@@ -281,7 +282,7 @@ const labels_kind = Kind{
 		Field{'label_loved', .loved, love_description},
 		Field{'label_name', .text, 'The name of the label, as it was first written.'},
 		Field{'label_track_count', .number, 'How many tracks have the label (see the labels of a track).'},
-		Field{'label_track_duration', .duration, 'How long those tracks play for in the tracklists of the mixes together, in seconds (shown as H:MM), where a track in several of them counts each time.'},
+		Field{'label_track_duration', .duration, 'How long those tracks play for in the tracklists of the mixes together, in seconds (shown as H:MM:SS), where a track in several of them counts each time.'},
 		Field{'label_notes', .textbox, notes_description},
 		Field{'label_url_count', .number, url_count_description},
 		Field{'label_urls', .urls, urls_description},
@@ -306,7 +307,7 @@ const tracks_kind = Kind{
 		Field{'track_title', .name, 'The title, which is empty for one that is not known.'},
 		Field{'track_version', .version, 'The version, such as the remix.'},
 		Field{'track_mix_count', .number, 'How many mixes have the track in their tracklist.'},
-		Field{'track_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM).'},
+		Field{'track_mix_duration', .duration, 'How long those mixes are together, in seconds (shown as H:MM:SS).'},
 		Field{'track_labels', .labels, 'The labels of the track, such as "DRUMCODE / ARMADA". Each label in the square brackets of the track in a tracklist (several are written with " / " between them) is added, and a label is never removed by a sync.'},
 		Field{'track_url_count', .number, url_count_description},
 		Field{'track_urls', .urls, urls_description},
@@ -375,12 +376,17 @@ fn owner(column string) ?Kind {
 }
 
 // field_kind is how a column of a result is shown, which is as text if it's
-// not a field of the kind (such as COUNT(*)).
+// not a field of the kind (such as COUNT(*)). Any column whose name ends with
+// duration is one, such as the field of another kind, or SUM(file_duration) AS
+// total_duration.
 fn (k Kind) field_kind(column string) FieldKind {
 	for field in k.fields {
 		if field.name == column {
 			return field.kind
 		}
+	}
+	if column.to_lower().ends_with('duration') {
+		return .duration
 	}
 
 	return .text
@@ -669,7 +675,10 @@ fn (k Kind) shown(column string, cell Cell) string {
 		.listened {
 			if is_true(cell.text) { '✓' } else { '' }
 		}
-		.duration { format_duration(int(math.ceil(cell.text.f64() / 60))) }
+		.duration {
+			// A query can have its own text with a name such as total_duration.
+			if is_seconds(cell.text) { format_duration(cell.text.f64()) } else { cell.text }
+		}
 		.size { format_size(cell.text.i64()) }
 		.version { shown_version(cell.text) }
 		.timestamp {
@@ -764,9 +773,15 @@ fn visible_length(cell string) int {
 	return utf8_str_visible_length(plain)
 }
 
-// format_duration is H:MM.
-fn format_duration(minutes int) string {
-	return '${minutes / 60}:${minutes % 60:02}'
+// format_duration is seconds as H:MM:SS, rounded up to the next second (but not
+// for less than a thousandth of one, which is only how it was added up).
+fn format_duration(seconds f64) string {
+	return format_hms(math.ceil(math.round(seconds * 1000) / 1000))
+}
+
+// is_seconds is if s is a number that isn't negative, as seconds are.
+fn is_seconds(s string) bool {
+	return strconv.atof64(s) or { return false } >= 0
 }
 
 // all_digits is if s is only digits, and at least one.

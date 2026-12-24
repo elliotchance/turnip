@@ -1,7 +1,5 @@
 module main
 
-import math
-
 // Stats are the totals of everything in the database.
 struct Stats {
 mut:
@@ -76,16 +74,16 @@ fn print_stats(s Stats) {
 	println('Listened:   ${s.listened} of ${s.mixes} mixes (${s.listens} listens)')
 }
 
-// format_total_duration is H:MM (rounded up to the next minute), with the days
-// as well when it's more than one.
+// format_total_duration is H:MM:SS (see format_duration), with the days as
+// well when it's more than one.
 fn format_total_duration(seconds f64) string {
-	minutes := int(math.ceil(seconds / 60))
-	hours := format_duration(minutes)
-	if minutes < 24 * 60 {
+	hours := format_duration(seconds)
+	days := seconds / (24 * 60 * 60)
+	if days < 1 {
 		return hours
 	}
 
-	return '${hours} (${f64(minutes) / (24 * 60):.1f} days)'
+	return '${hours} (${days:.1f} days)'
 }
 
 fn format_size(bytes i64) string {

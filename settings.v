@@ -89,12 +89,12 @@ const tracklist_variables = [
 	TracklistVariable{'import_source', 'The source (the radio show or the event) that the name has, such as A State Of Trance rather than the stage or the venue that the title also links to, or else the first, or the name of its alias (see the source aliases).', 'Colorcast'},
 	TracklistVariable{'import_genre', 'The styles of music.', 'Trance, Progressive'},
 	TracklistVariable{'import_track_count', 'How many tracks it has.', '17'},
-	TracklistVariable{'import_tracklist', 'The tracks, one per line as a tracklist is written. A track without a time on the page has the time of the same track in the tracklist the mix has, or else an estimate.', '[01:02:03] 7. Artist - Title (Version) [Label]'},
+	TracklistVariable{'import_tracklist', 'The tracks, one per line as a tracklist is written. A track without a time on the page has the time of the same track in the tracklist the mix has, or else an estimate.', '[1:02:03] 7. Artist - Title (Version) [Label]'},
 	TracklistVariable{'import_full_title', 'The whole title of the tracklist as it is, without any change.', 'Sound Quelle - Colorcast 291 2026-10-15'},
 	TracklistVariable{'import_url', 'The address of the page of the tracklist.', 'https://www.1001tracklists.com/tracklist/…'},
 	TracklistVariable{'import_short_url', 'The short link of the tracklist.', 'https://1001.tl/1u7zqrvk'},
 	TracklistVariable{'import_cover', 'The address of the image of the cover (the artwork).', 'https://cdn.1001tracklists.com/images/…'},
-	TracklistVariable{'import_duration', 'How long it is, as the site shows it.', '1:59:47'},
+	TracklistVariable{'import_duration', 'How long it is, as H:MM:SS.', '1:59:47'},
 ]
 
 // tracklist_setting_fields are the fields of a mix that can be set from a

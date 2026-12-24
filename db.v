@@ -14,7 +14,7 @@ import elliotchance.vsql.vsql
 // whenever they are not what this turnip has (see migrate).
 fn migrations() []fn (mut Db) ! {
 	return [migration_1, migration_2, migration_3, migration_4, migration_5, migration_6, migration_7,
-		migration_8, migration_9, migration_10]
+		migration_8, migration_9, migration_10, migration_11]
 }
 
 // migration_1 makes every table, and the default views of the app.
@@ -67,7 +67,7 @@ fn migration_3(mut db Db) ! {
 }
 
 // migration_4 writes the text of every tracklist again, as a time that was
-// estimated is in it now, as [~HH:MM:SS] (see format_track_start).
+// estimated is in it now, as [~H:MM:SS] (see format_track_start).
 fn migration_4(mut db Db) ! {
 	set_tracklist_texts(mut db, none)!
 }
@@ -130,6 +130,12 @@ fn migration_7(mut db Db) ! {
 			})!
 		}
 	}
+}
+
+// migration_11 writes the text of every tracklist again, as its times are
+// H:MM:SS now, without a zero in front of the hours (see format_hms).
+fn migration_11(mut db Db) ! {
+	set_tracklist_texts(mut db, none)!
 }
 
 // migration_9 writes the genres of a mix (see migration_8) with commas between

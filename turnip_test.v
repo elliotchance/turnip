@@ -367,7 +367,26 @@ fn test_set_derived() {
 fn test_shown() {
 	assert mixes_kind.field_kind('file_duration') == .duration
 	assert mixes_kind.field_kind('n') == .text
-	assert mixes_kind.shown('file_duration', Cell{ text: '3361.5' }) == '0:57'
+	assert mixes_kind.shown('file_duration', Cell{ text: '3361.5' }) == '0:56:02'
+	for seconds, shown in {
+		'0':            '0:00:00'
+		'0.5':          '0:00:01'
+		'900':          '0:15:00'
+		'5520.0000001': '1:32:00'
+		'7187':         '1:59:47'
+		'363600':       '101:00:00'
+	} {
+		assert mixes_kind.shown('file_duration', Cell{ text: seconds }) == shown
+		// What a query names as one, and the fields of the other kinds.
+		assert mixes_kind.shown('total_duration', Cell{ text: seconds }) == shown
+		assert mixes_kind.shown('genre_mix_duration', Cell{ text: seconds }) == shown
+	}
+	assert mixes_kind.shown('total_duration', Cell{ text: '3 / 4 hrs' }) == '3 / 4 hrs'
+	assert parse_duration_seconds('1:59:47')! == 7187
+	assert parse_duration_seconds('01:59:47')! == 7187
+	assert parse_duration_seconds('90.5')! == 90.5
+	assert format_total_duration(3600) == '1:00:00'
+	assert format_total_duration(129600) == '36:00:00 (1.5 days)'
 	assert mixes_kind.shown('file_duration', Cell{ null: true }) == ''
 	assert mixes_kind.shown('file_size', Cell{ text: '133175704' }) == '127.0 MB'
 	assert mixes_kind.shown('mix_loved', Cell{ text: 'true' }) == '♥'
@@ -595,7 +614,7 @@ fn test_view_page() {
 	}
 	// A value lists what has the same in this view.
 	// A number isn't a link, but its arrow is (when it has one).
-	assert page.contains('<td class="number">0:57</td>')
+	assert page.contains('<td class="number">0:56:02</td>')
 	assert page.contains('<td class="title"><a href="${where(mixes, "file_title = 'It''s a mix'")}">It&#39;s a mix</a></td>')
 	// The ID of a mix is the links that change it, which go back to the view.
 	assert page.contains('<a href="/edit/mixes?key=1aaaaaaa&amp;from=${urllib_escape(mixes.path())}"')
@@ -1124,17 +1143,17 @@ fn test_edit_fields() {
 fn test_progress() {
 	// The bar, how many and the percent, and how long the rest will take.
 	line := progress_line('Updating', 3, 15, 6 * time.second)
-	assert line == 'Updating [█████░░░░░░░░░░░░░░░░░░░] 3/15 20% 0:24 left'
+	assert line == 'Updating [█████░░░░░░░░░░░░░░░░░░░] 3/15 20% 0:00:24 left'
 	// Before any is done there is no time, and when all are it's how long it
 	// took.
 	assert progress_line('Updating', 0, 4, 0) == 'Updating [░░░░░░░░░░░░░░░░░░░░░░░░] 0/4 0%'
-	assert progress_line('Updating', 4, 4, 65 * time.second) == 'Updating [████████████████████████] 4/4 100% 1:05'
-	assert short_duration(3725 * time.second) == '1:02:05'
+	assert progress_line('Updating', 4, 4, 65 * time.second) == 'Updating [████████████████████████] 4/4 100% 0:01:05'
+	assert progress_line('A', 1, 1, 3725 * time.second).ends_with(' 1:02:05')
 
 	// The app decodes them.
 	decoded := decode_progress(line) or { panic('not decoded') }
-	assert decoded == ProgressLine{'Updating', 3, 15, '0:24 left'}
-	assert decoded.text() == 'Updating 3 of 15, 0:24 left'
+	assert decoded == ProgressLine{'Updating', 3, 15, '0:00:24 left'}
+	assert decoded.text() == 'Updating 3 of 15, 0:00:24 left'
 	first := decode_progress(progress_line('Updating', 0, 4, 0)) or { panic('not decoded') }
 	assert first.text() == 'Updating 0 of 4'
 	// Anything else is what the command printed.
@@ -1170,6 +1189,27 @@ fn test_saved_address() {
 
 	// What is in a script can't end it.
 	assert js_string('a "b"\n</script>') == '"a \\"b\\"\\n<\\/script>"'
+}
+
+fn test_edit_page_duration() {
+	path := library_db('edit_duration')!
+	defer {
+		remove_db(path)
+	}
+	app := App{
+		db_path: path
+	}
+	set_mixes(path, ['1aaaaaaa'], [SetArg{'duration', '1:31:47'}])!
+	page := app.edit_page(Tabs{ views: find_views(path)! }, mixes_kind, EditTarget{ key: '1aaaaaaa' }, '/views/abc',
+		map[string]string{}, '')
+	// It's as it's shown everywhere, not in seconds, and can be set as that.
+	assert page.body.contains('data-field="duration" data-now="1:31:47"')
+	assert page.body.contains('name="duration" value="1:31:47"')
+	assert !page.body.contains('5507')
+	set_mixes(path, ['1aaaaaaa'], [SetArg{'duration', '1:32:00'}])!
+	assert first_column(path, "SELECT CAST(mix_duration AS INTEGER) AS s FROM mixes WHERE mix_id = '1aaaaaaa'")! == [
+		'5520',
+	]
 }
 
 fn test_edit_page() {
@@ -1765,7 +1805,7 @@ fn test_tracklist_values() {
 	assert values['import_source'] == 'Colorcast'
 	assert values['import_short_url'] == 'https://1001.tl/1u7zqrvk'
 	assert values['import_track_count'] == '2'
-	assert values['import_tracklist'] == '[00:00:00] 1. A - B [L]\n2. C - D'
+	assert values['import_tracklist'] == '[0:00:00] 1. A - B [L]\n2. C - D'
 	// Every variable has a value.
 	for variable in tracklist_variables {
 		assert variable.name in values
@@ -1809,7 +1849,7 @@ fn test_tracklist_values() {
 		'file_comment=https://1001.tl/1u7zqrvk', 'title=Colorcast 291',
 		'full_title=Sound Quelle - Colorcast 291 2026-10-15', 'artist=Sound Quelle', 'date=2026-10-15',
 		'source=Colorcast', 'genre=Trance, Progressive', 'duration=1:59:47', 'episode=291',
-		'tracklist=[00:00:00] 1. A - B [L]\n2. C - D']
+		'tracklist=[0:00:00] 1. A - B [L]\n2. C - D']
 	// What the tracklist doesn't have isn't set, unless there is more to it,
 	// and what isn't enabled isn't set.
 	assert tracklist_sets([TracklistField{'genre', '\${import_genre}', true},
@@ -3501,10 +3541,10 @@ fn test_tracklist_text() {
 	]
 	text := format_tracklist(lines)
 	assert text.split_into_lines() == [
-		'[00:00:00] 1. Armin van Buuren - Intro',
+		'[0:00:00] 1. Armin van Buuren - Intro',
 		'2. Above \\- Beyond - Sun & Moon (Original Mix) [Anjunabeats] {Tune of the Week}',
-		'[01:02:03] 3. ID - ID',
-		'[00:01:00] 4. \\4. Strings - Day Time (Live\\) (A (B) Mix) [Odd\\]]',
+		'[1:02:03] 3. ID - ID',
+		'[0:01:00] 4. \\4. Strings - Day Time (Live\\) (A (B) Mix) [Odd\\]]',
 		'5. \\[Bracket] - C:\\\\Path {x\\} {a \\{b}',
 	]
 	// What is written is what is read, apart from the time of 01:02:03.9.
@@ -3557,9 +3597,10 @@ fn test_tracklist_text() {
 		assert false, wrong
 	}
 
-	assert format_hms(0) == '00:00:00'
+	assert format_hms(0) == '0:00:00'
 	assert format_hms(36000.5) == '10:00:00'
 	assert parse_hms('62:03')! == 3723
+	assert parse_hms('01:02:03')! == 3723
 }
 
 fn test_estimate_starts() {
@@ -3590,7 +3631,7 @@ fn test_estimate_starts() {
 }
 
 fn test_cue_with_tracks() {
-	lines := parse_tracklist('[00:00:00] 1. A - B (V) [L] {C}\n2. ID - ID\n[00:30:00] 3. D - E')!
+	lines := parse_tracklist('[0:00:00] 1. A - B (V) [L] {C}\n2. ID - ID\n[0:30:00] 3. D - E')!
 	cue := cue_with_tracks('', 'mix.mp3', CueMix{
 		artist: 'Artist "X"'
 		title:  'Title'
@@ -3693,17 +3734,17 @@ fn test_set_tracklist() {
 		}[0]
 	}
 	// The label and the comment of an old cue sheet are in its title.
-	assert tracklist(ids[1]) == '[00:00:00] 1. X - Old [L] {C}'
+	assert tracklist(ids[1]) == '[0:00:00] 1. X - Old [L] {C}'
 	// The label of a track is a label.
 	assert first_column(path, "SELECT label_track_count FROM labels WHERE label_name = 'L'")! == ['1']
 
 	// A mix without a cue sheet gets one next to it, with the same name.
-	text := '[00:00:00] 1. A - B (V) [L] {C}\n7. ID - ID'
+	text := '[0:00:00] 1. A - B (V) [L] {C}\n7. ID - ID'
 	set_mixes(path, [ids[0]], [SetArg{'tracklist', text}])!
 	cue := os.join_path(dir, 'asot-1.cue')
 	assert os.read_file(cue)!.starts_with('REM Generated by https://github.com/elliotchance/turnip\nREM Generated on ')
 	assert os.read_file(cue)!.contains('\nPERFORMER "Armin"\nTITLE "ASOT 1"\nFILE "asot-1.mp3" MP3\n  TRACK 01 AUDIO\n')
-	assert tracklist(ids[0]) == '[ 00:00:00] 1. A - B (V) [L] {C}\n[~00:00:00] 2. ID - ID'
+	assert tracklist(ids[0]) == '[ 0:00:00] 1. A - B (V) [L] {C}\n[~0:00:00] 2. ID - ID'
 	assert first_column(path, 'SELECT file_cue_path FROM mixes WHERE mix_id = ${sql_text(ids[0])}')! == [
 		cue,
 	]
@@ -3719,20 +3760,20 @@ fn test_set_tracklist() {
 	]
 	// The label and the comment can be in either order, but are written with
 	// the label first.
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. A - B (V) {C} [L]\n7. ID - ID'}])!
-	assert tracklist(ids[0]) == '[ 00:00:00] 1. A - B (V) [L] {C}\n[~00:00:00] 2. ID - ID'
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. A - B (V) {C} [L]\n7. ID - ID'}])!
+	assert tracklist(ids[0]) == '[ 0:00:00] 1. A - B (V) [L] {C}\n[~0:00:00] 2. ID - ID'
 	// What is set is what it is after it, and a sync reads the same.
 	set_mixes(path, [ids[0]], [SetArg{'tracklist', tracklist(ids[0])}])!
-	assert tracklist(ids[0]) == '[ 00:00:00] 1. A - B (V) [L] {C}\n[~00:00:00] 2. ID - ID'
+	assert tracklist(ids[0]) == '[ 0:00:00] 1. A - B (V) [L] {C}\n[~0:00:00] 2. ID - ID'
 	sync(path, [dir], true)!
-	assert tracklist(ids[0]) == '[ 00:00:00] 1. A - B (V) [L] {C}\n[~00:00:00] 2. ID - ID'
+	assert tracklist(ids[0]) == '[ 0:00:00] 1. A - B (V) [L] {C}\n[~0:00:00] 2. ID - ID'
 
 	// A track has a set of labels: several are written with " / " between
 	// them, each is added once whatever its case, and one is never removed.
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. A - B (V) [M / l] {C}\n2. ID - ID'}])!
-	assert tracklist(ids[0]) == '[ 00:00:00] 1. A - B (V) [M / l] {C}\n[~00:00:00] 2. ID - ID'
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. A - B (V) [M / l] {C}\n2. ID - ID'}])!
+	assert tracklist(ids[0]) == '[ 0:00:00] 1. A - B (V) [M / l] {C}\n[~0:00:00] 2. ID - ID'
 	assert labels() == ['L / M']
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. A - B (V)\n2. ID - ID'}])!
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. A - B (V)\n2. ID - ID'}])!
 	sync(path, [dir], true)!
 	assert labels() == ['L / M']
 	assert first_column(path, "SELECT label_name, label_track_count FROM labels WHERE label_name IN ('L', 'M') ORDER BY label_name")! == [
@@ -5194,16 +5235,16 @@ fn test_tracklist_js_spans() {
 		return
 	}
 	lines := {
-		'[00:00:00] 1. A & B - Title (Remix) [Label] {Comment}': 'time:[00:00:00]| |number:1.| |artist:A & B| - Title |version:(Remix)| |label:[Label]| |comment:{Comment}'
-		'[~00:05:00] 12. A - B {C} [L]':                         'estimated:[~00:05:00]| |number:12.| |artist:A| - B |comment:{C}| |label:[L]'
+		'[0:00:00] 1. A & B - Title (Remix) [Label] {Comment}': 'time:[0:00:00]| |number:1.| |artist:A & B| - Title |version:(Remix)| |label:[Label]| |comment:{Comment}'
+		'[~0:05:00] 12. A - B {C} [L]':                         'estimated:[~0:05:00]| |number:12.| |artist:A| - B |comment:{C}| |label:[L]'
 		'2. \\1 Artist - Title \\- More\\)':                     'number:2.| |artist:\\1 Artist| - Title \\- More\\)'
 		'A \\- B - (Untitled)':                                  'artist:A \\- B| - (Untitled)'
 		'A - B (C (D))  ':                                       'artist:A| - B |version:(C (D))|  '
 		'A - B)':                                                'invalid:A - B)'
 		'not a track':                                           'invalid:not a track'
-		'[00:05:00] A - B':                                      'time:[00:05:00]| |artist:A| - B'
+		'[0:05:00] A - B':                                      'time:[0:05:00]| |artist:A| - B'
 		'[5:00] 1. A\t-\tB':                                     'time:[5:00]| |number:1.| |artist:A|\t-\tB'
-		'[00:75:00] 1. A - B':                                   'invalid:[00:75:00] 1. A - B'
+		'[0:75:00] 1. A - B':                                   'invalid:[0:75:00] 1. A - B'
 		'[00] 1. A - B':                                         'invalid:[00] 1. A - B'
 		'[~1:2:3:4] A - B':                                      'invalid:[~1:2:3:4] A - B'
 		'1. A - B [L':                                           'number:1.| |artist:A| - B [L'
@@ -5256,7 +5297,9 @@ fn test_tracklist_js_pairs() {
 	// Part of a track, and all of one in the same place.
 	assert pairs(old, '1. A - One (VIP) [Label]\n2. X - Y\n3. C - Three')! == 'changed 1>1, changed 2>2, same 3>3'
 	// The spaces that line up the times are nothing, but a time is.
-	assert pairs('[ 00:00:00] 1. A - One\n[ 00:05:00] 2. B - Two', '[00:00:00] 1. A - One\n[00:06:00] 2. B - Two')! == 'same 1>1, changed 2>2'
+	assert pairs('[ 0:00:00] 1. A - One\n[ 0:05:00] 2. B - Two', '[0:00:00] 1. A - One\n[0:06:00] 2. B - Two')! == 'same 1>1, changed 2>2'
+	// A zero in front of the hours isn't a change.
+	assert pairs('[ 0:05:00] 1. A - One\n[~0:06:00] 2. B - Two', '[00:05:00] 1. A - One\n[~00:06:00] 2. B - Two')! == 'same 1>1, same 2>2'
 	assert pairs('', '1. A - One')! == 'added ->1'
 	// What differs is by words.
 	marks := run_tracklist_js('console.log(JSON.stringify(lineMarks("1. A - One (Original) [L]", "22. A - One (VIP) [L]")));')!
@@ -5286,34 +5329,34 @@ fn test_track_numbers_are_padded() {
 }
 
 fn test_estimated_track_times() {
-	lines := parse_tracklist('[00:00:00] 1. A - B\n[~00:05:00] 2. C - D\n3. E - F')!
+	lines := parse_tracklist('[0:00:00] 1. A - B\n[~0:05:00] 2. C - D\n3. E - F')!
 	assert lines[1].start == 300 && lines[1].estimated
 	assert !lines[0].estimated && lines[2].start == -1
 	// When any are estimated, the others have a space to line up.
-	assert format_tracklist(lines) == '[ 00:00:00] 1. A - B\n[~00:05:00] 2. C - D\n3. E - F'
-	assert format_tracklist(lines[..1]) == '[00:00:00] 1. A - B'
+	assert format_tracklist(lines) == '[ 0:00:00] 1. A - B\n[~0:05:00] 2. C - D\n3. E - F'
+	assert format_tracklist(lines[..1]) == '[0:00:00] 1. A - B'
 	// A "~" that is replaced by a space is a time that is known.
-	known := parse_tracklist('[ 00:00:00] 1. A - B\n[ 00:05:00] 2. C - D')!
+	known := parse_tracklist('[ 0:00:00] 1. A - B\n[ 0:05:00] 2. C - D')!
 	assert known.map(it.start) == [0.0, 300] && !known.any(it.estimated)
 	assert known[0].artist == 'A'
-	assert format_tracklist(known) == '[00:00:00] 1. A - B\n[00:05:00] 2. C - D'
+	assert format_tracklist(known) == '[0:00:00] 1. A - B\n[0:05:00] 2. C - D'
 	// An estimate is estimated again in a cue sheet.
 	assert known_starts(lines) == [0.0, -1, -1]
 }
 
 fn test_fill_track_times() {
-	now := parse_tracklist('[00:00:00] 1. A - B\n[00:04:00] 2. C - D (V)\n[~00:08:00] 3. E - F\n[00:12:00] 4. G - H')!
+	now := parse_tracklist('[0:00:00] 1. A - B\n[0:04:00] 2. C - D (V)\n[~0:08:00] 3. E - F\n[0:12:00] 4. G - H')!
 	// C - D has another version, and is matched by its artist and title. E - F
 	// was an estimate, so it is not copied. X - Y is not in now. The time of
 	// G - H on the page is kept.
-	imported := parse_tracklist('1. a - b\n2. C - D\n3. E - F\n4. X - Y\n[00:13:00] 5. G - H')!
+	imported := parse_tracklist('1. a - b\n2. C - D\n3. E - F\n4. X - Y\n[0:13:00] 5. G - H')!
 	filled := fill_track_times(imported, now, 1200)
-	assert format_tracklist(filled) == '[ 00:00:00] 1. a - b\n[ 00:04:00] 2. C - D\n[~00:07:00] 3. E - F\n[~00:10:00] 4. X - Y\n[ 00:13:00] 5. G - H'
+	assert format_tracklist(filled) == '[ 0:00:00] 1. a - b\n[ 0:04:00] 2. C - D\n[~0:07:00] 3. E - F\n[~0:10:00] 4. X - Y\n[ 0:13:00] 5. G - H'
 	// Without a tracklist now, every time that is not known is estimated.
-	assert format_tracklist(fill_track_times(parse_tracklist('1. A - B\n2. C - D')!, [], 600)) == '[ 00:00:00] 1. A - B\n[~00:05:00] 2. C - D'
+	assert format_tracklist(fill_track_times(parse_tracklist('1. A - B\n2. C - D')!, [], 600)) == '[ 0:00:00] 1. A - B\n[~0:05:00] 2. C - D'
 	// A track is only matched after the one before it, so one that is in it
 	// twice has each of its times.
-	twice := parse_tracklist('[00:00:00] 1. A - B\n[00:03:00] 2. C - D\n[00:06:00] 3. A - B')!
+	twice := parse_tracklist('[0:00:00] 1. A - B\n[0:03:00] 2. C - D\n[0:06:00] 3. A - B')!
 	again := fill_track_times(parse_tracklist('1. C - D\n2. A - B')!, twice, 600)
 	assert again.map(it.start) == [180.0, 360]
 }
@@ -5328,8 +5371,8 @@ fn test_edited_tracks_keep_what_they_have() {
 	sync(path, [dir], false)!
 	ids := first_column(path, 'SELECT mix_id FROM mixes ORDER BY file_path')!
 	// B is only in the first mix, and D is in both.
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. A - B\n[00:01:00] 2. C - D'}])!
-	set_mixes(path, [ids[1]], [SetArg{'tracklist', '[00:00:00] 1. C - D'}])!
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. A - B\n[0:01:00] 2. C - D'}])!
+	set_mixes(path, [ids[1]], [SetArg{'tracklist', '[0:00:00] 1. C - D'}])!
 	id_of := fn [path] (title string) string {
 		return first_column(path, 'SELECT track_id FROM tracks WHERE track_title = ${sql_text(title)}') or {
 			panic(err)
@@ -5343,7 +5386,7 @@ fn test_edited_tracks_keep_what_they_have() {
 	}
 
 	// Each is edited at its number.
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. A - B2 [New]\n[00:01:00] 2. C - D2'}])!
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. A - B2 [New]\n[0:01:00] 2. C - D2'}])!
 	// B was only in this mix, so it's the same track with its new name.
 	assert id_of('B2') == b
 	assert id_of('B') == ''
@@ -5364,7 +5407,7 @@ fn test_edited_tracks_keep_what_they_have() {
 	assert first_column(path, 'SELECT label FROM track_labels WHERE track_id = ${sql_text(d2)}')! == []string{}
 
 	// A track that moved isn't edited, so the new line is a new track.
-	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[00:00:00] 1. E - F\n[00:01:00] 2. A - B2 [New]'}])!
+	set_mixes(path, [ids[0]], [SetArg{'tracklist', '[0:00:00] 1. E - F\n[0:01:00] 2. A - B2 [New]'}])!
 	assert first_column(path, "SELECT track_loved FROM tracks WHERE track_title = 'F'")! == [
 		'false',
 	]
@@ -5374,26 +5417,26 @@ fn test_edited_tracks_keep_what_they_have() {
 fn test_fill_track_times_lines_up() {
 	// ASOT 387: the cue sheet has an intro that the page does not, and the
 	// names are written differently.
-	now := parse_tracklist('[00:00:00] 01. A State Of Trance - Intro
-[00:00:45] 02. Airscape feat. Jes - My Love
-[00:08:08] 03. Rex Mundi - Passage In Time
-[00:13:48] 04. Approaching Black - Always With You
-[00:19:25] 05. Reflekt feat. Deline Bass - Need To Feel Loved (Adam K & Soha Remix)
-[00:24:59] 06. Armin van Buuren feat. Cathy Burton - Rain (W&W Remix) {Future Favorite}
-[00:30:35] 07. Armin van Buuren - Face To Face (Martin Roth Remix)
-[00:36:19] 08. Savannah - Body Lotion
-[00:44:22] 09. Rosie & The Goldbug - Heartbreak (Gareth Emery Dub) {Tune Of The Week}
-[00:51:26] 10. Tritonal feat. Cristina Soto - Let Solitude (Air Up There Mix)
-[00:58:08] 11. Nitrous Oxide - Magenta
-[01:03:18] 12. Mio feat. Mavoks - Someone Like You (Frase Remix)
-[01:08:55] 13. DJ Eco - American Blues (Martin Roth Edit)
-[01:15:28] 14. Neal Scarborough & Frase - Caldari
-[01:20:08] 15. Armin van Buuren - Imagine (Paul Miller Remix)
-[01:27:36] 16. Adymus - Kaleidoscope Eyes
-[01:34:08] 17. Super8 & Tab feat. Alyna - Delusion
-[01:40:13] 18. Sequentia - Infinite Horizon
-[01:46:03] 19. Sean Tyas - Melbourne (David Newsum Remix)
-[01:52:35] 20. Oceanlab - Sky Falls Down (Armin van Buuren Remix) {ASOT Radio Classic}')!
+	now := parse_tracklist('[0:00:00] 01. A State Of Trance - Intro
+[0:00:45] 02. Airscape feat. Jes - My Love
+[0:08:08] 03. Rex Mundi - Passage In Time
+[0:13:48] 04. Approaching Black - Always With You
+[0:19:25] 05. Reflekt feat. Deline Bass - Need To Feel Loved (Adam K & Soha Remix)
+[0:24:59] 06. Armin van Buuren feat. Cathy Burton - Rain (W&W Remix) {Future Favorite}
+[0:30:35] 07. Armin van Buuren - Face To Face (Martin Roth Remix)
+[0:36:19] 08. Savannah - Body Lotion
+[0:44:22] 09. Rosie & The Goldbug - Heartbreak (Gareth Emery Dub) {Tune Of The Week}
+[0:51:26] 10. Tritonal feat. Cristina Soto - Let Solitude (Air Up There Mix)
+[0:58:08] 11. Nitrous Oxide - Magenta
+[1:03:18] 12. Mio feat. Mavoks - Someone Like You (Frase Remix)
+[1:08:55] 13. DJ Eco - American Blues (Martin Roth Edit)
+[1:15:28] 14. Neal Scarborough & Frase - Caldari
+[1:20:08] 15. Armin van Buuren - Imagine (Paul Miller Remix)
+[1:27:36] 16. Adymus - Kaleidoscope Eyes
+[1:34:08] 17. Super8 & Tab feat. Alyna - Delusion
+[1:40:13] 18. Sequentia - Infinite Horizon
+[1:46:03] 19. Sean Tyas - Melbourne (David Newsum Remix)
+[1:52:35] 20. Oceanlab - Sky Falls Down (Armin van Buuren Remix) {ASOT Radio Classic}')!
 	imported := parse_tracklist('01. Airscape ft. JES - My Love (Johan Gielen Remix) [TUNES FOR YOU]
 02. Rex Mundi - Passage In Time [ARMADA ELECTRONIC ELEMENTS]
 03. Approaching Black - Always With You

@@ -479,7 +479,11 @@ fn tracklist_values(page TracklistPage) !map[string]string {
 			'https://${short_link}'
 		}
 		'import_cover':       page.artwork.trim_space()
-		'import_duration':    page.duration.trim_space()
+		'import_duration':    if seconds := parse_hms(page.duration.trim_space()) {
+			format_hms(seconds)
+		} else {
+			page.duration.trim_space()
+		}
 	}
 }
 
