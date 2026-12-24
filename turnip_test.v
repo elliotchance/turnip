@@ -849,18 +849,7 @@ fn test_set_mixes() {
 	assert mixes_kind.shown('mix_listened', Cell{ text: 'true' }) == '✓'
 	assert mixes_kind.shown('mix_listened', Cell{ text: 'false' }) == ''
 
-	// A mix that is saved is no longer skipped (the table is the user's own).
-	set_mixes(path, ['1aaaaaaa'], [SetArg{'episode', '1'}])!
-	mut skip_db := open_db(path)!
-	skip_db.query('CREATE TABLE skips (mix_id VARCHAR(20) NOT NULL, reason VARCHAR(500))')!
-	skip_db.query("INSERT INTO skips (mix_id, reason) VALUES ('1aaaaaaa', 'a'), ('1bbbbbbb', 'b'), ('1ccccccc', 'c')")!
-	skip_db.close()
-	skipped := 'SELECT mix_id FROM skips ORDER BY mix_id'
-	set_mixes(path, ['1aaaaaaa'], [SetArg{'loved', 'true'}])!
-	set_mixes(path, ['1bbbbbbb'], [SetArg{'listened', 'true'}])!
-	assert first_column(path, skipped)! == ['1aaaaaaa', '1bbbbbbb', '1ccccccc']
 	set_mixes(path, ['1aaaaaaa', '1ccccccc'], [SetArg{'episode', '2'}])!
-	assert first_column(path, skipped)! == ['1bbbbbbb']
 
 	// A query has to have the IDs to set fields of what it lists.
 	if _ := result_keys(run_query(path, 'SELECT file_title FROM mixes')!, 'mix_id') {
@@ -4553,19 +4542,13 @@ fn test_set_m4a() {
 	png := os.join_path(dir, 'art.png')
 	assert os.execute('ffmpeg -v error -f lavfi -i color=red:s=40x30 -frames:v 1 ${os.quoted_path(png)}').exit_code == 0
 
-	// A comment can have several lines, and a mix that only has it written is
-	// still skipped.
-	mut skip_db := open_db(path)!
-	skip_db.query('CREATE TABLE skips (mix_id VARCHAR(20) NOT NULL, reason VARCHAR(500))')!
-	skip_db.query("INSERT INTO skips (mix_id, reason) VALUES (${sql_text(id)}, 'a')")!
-	skip_db.close()
+	// A comment can have several lines.
 	set_mixes(path, [id], [SetArg{'file_comment', 'https://1001.tl/a\n\nTODO: check'}])!
 	// All of its lines are in the file (m4a_tags only has the first).
 	assert os.execute('ffprobe -v error -show_entries format_tags=comment -of default=noprint_wrappers=1:nokey=1 ${os.quoted_path(m4a)}').output.trim_space() == 'https://1001.tl/a\n\nTODO: check'
 	assert first_column(path, 'SELECT file_comment FROM mixes')! == [
 		'https://1001.tl/a\n\nTODO: check',
 	]
-	assert first_column(path, 'SELECT reason FROM skips')! == ['a']
 
 	// The moov of this file is after the audio, so it's written in place.
 	set_mixes(path, [id], [SetArg{'file_title', 'A Much Longer Title Than It Was'},

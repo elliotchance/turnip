@@ -445,12 +445,6 @@ fn set_mixes(db_path string, ids []string, sets []SetArg, options SetOptions) ! 
 			}
 		}
 		finish_sync(mut db, changed)!
-		// A mix that was saved is no longer one to come back to, but a comment
-		// can be the note that says why it is. The skips table is the user's
-		// own (not part of the app), so it may not exist.
-		if sets.any(it.field !in ['loved', 'listened', 'file_comment']) {
-			clear_skips(mut db, ids[..done])
-		}
 	}
 	if not_moved != '' {
 		after := paths.len - done
@@ -1409,18 +1403,6 @@ fn (e EditedTracks) love(db_path string) ! {
 				'?1': vsql.new_varchar_value(id)
 			})!
 		}
-	}
-}
-
-// clear_skips removes the mixes from the skips table (mix_id and reason), which
-// is made by hand in the database to keep track of mixes to come back to. It
-// isn't part of the app, so without the table there is nothing to remove.
-fn clear_skips(mut db Db, ids []string) {
-	mut remove := db.prepare('DELETE FROM skips WHERE mix_id = ?') or { return }
-	for id in ids {
-		remove.query({
-			'?1': vsql.new_varchar_value(id)
-		}) or { return }
 	}
 }
 
