@@ -252,7 +252,7 @@ fn main() {
 			cli.Command{
 				name:        'settings'
 				usage:       '[-set-NAME=value...]'
-				description: 'List the settings, each as the argument that sets it to what it is, or set them with those arguments. For each field of a mix that the edit page sets, -set-1001tracklists-FIELD is what it is set to from its tracklist on 1001Tracklists, which can have the variables of a tracklist in it (${tracklist_variables.map('\${' + it.name + '}').join(', ')}) and expressions of SQL with them as columns (such as \${{ UPPER(import_title) }}), and -set-1001tracklists-FIELD-enabled=true is if it is set at all.'
+				description: 'List the settings, each as the argument that sets it to what it is, or set them with those arguments. For each field of a mix that the edit page sets, -set-1001tracklists-FIELD is what it is set to from its tracklist on 1001Tracklists, which can have the variables of a tracklist in it (${tracklist_variables.map('\${' + it.name + '}').join(', ')}) and expressions of SQL with them, and the fields of the mix as it is now (such as file_comment), as columns (such as \${{ UPPER(import_title) }}), and -set-1001tracklists-FIELD-enabled=true is if it is set at all.'
 				flags:       [
 					cli.Flag{
 						flag:          .string

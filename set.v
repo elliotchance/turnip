@@ -445,9 +445,10 @@ fn set_mixes(db_path string, ids []string, sets []SetArg, options SetOptions) ! 
 			}
 		}
 		finish_sync(mut db, changed)!
-		// A mix that was saved is no longer one to come back to. The skips
-		// table is the user's own (not part of the app), so it may not exist.
-		if sets.any(it.field !in ['loved', 'listened']) {
+		// A mix that was saved is no longer one to come back to, but a comment
+		// can be the note that says why it is. The skips table is the user's
+		// own (not part of the app), so it may not exist.
+		if sets.any(it.field !in ['loved', 'listened', 'file_comment']) {
 			clear_skips(mut db, ids[..done])
 		}
 	}

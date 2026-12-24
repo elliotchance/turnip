@@ -1867,6 +1867,63 @@ fn test_tracklist_values() {
 	}
 }
 
+fn test_expression_mix_fields() {
+	path := library_db('expression_fields')!
+	defer {
+		remove_db(path)
+	}
+	keep_tracklist_page(path, '1aaaaaaa', test_page)!
+	link := tracklist_values(parse_tracklist_page(test_page))!['import_short_url']
+	assert link.starts_with('https://1001.tl/')
+	// Only the fields that are in an expression are, and not where the mix would
+	// be moved to.
+	assert expression_fields('file_title \${import_title} \${{ UPPER(File_Comment) }}') == [
+		'file_comment',
+	]
+	assert expression_fields('\${{ mix_new_path }}') == []
+	// The link at the start of the comment is replaced, and the rest of it is
+	// kept.
+	comment := "\${import_short_url}\${{ U&'\\000A\\000A' || TRANSLATE_REGEX('^https://1001\\.tl/\\S+\\s*' IN file_comment WITH '') }}"
+	update_settings(path, [SetArg{'1001tracklists_file_comment', comment}])!
+	for before, after in {
+		'':                                      link
+		link:                                    link
+		'https://1001.tl/old':                   link
+		'https://1001.tl/old a note':            '${link}\n\na note'
+		'${link}\n\na note':                     '${link}\n\na note'
+		'www.example.com':                       '${link}\n\nwww.example.com'
+		'see https://1001.tl/other':             '${link}\n\nsee https://1001.tl/other'
+		"https://1001.tl/old\n\nIt's '); DROP --": "${link}\n\nIt's '); DROP --"
+		'https://1001.tl/old\nTODO: 1\n\nline 2': '${link}\n\nTODO: 1\n\nline 2'
+	} {
+		mut db := open_db(path)!
+		db.query("UPDATE mixes_data SET comment = ${sql_text(before)} WHERE id = '1aaaaaaa'")!
+		db.close()
+		assert first_column(path, "SELECT file_comment FROM mixes WHERE mix_id = '1aaaaaaa'")! == [
+			before,
+		]
+		assert 'file_comment=${after}' in tracklist_page_sets(path, '1aaaaaaa')!.map('${it.field}=${it.value}'), before
+	}
+	// A field that is a number is one.
+	update_settings(path, [
+		SetArg{'1001tracklists_file_comment', '\${{ CASE WHEN file_track_total + 1 > 0 THEN import_title END }}'},
+	])!
+	assert 'file_comment=Monstercat Podcast 032' in tracklist_page_sets(path, '1aaaaaaa')!.map('${it.field}=${it.value}')
+	// The tags that are written from a mix have the fields too.
+	update_settings(path, [
+		SetArg{'1001tracklists_file_comment', '\${{ mix_id || file_comment }}'},
+	])!
+	assert mapped_tag_sets(path, '1aaaaaaa')!.any(it.field == 'file_comment'
+		&& it.value.starts_with('1aaaaaaa'))
+	// What isn't a field is an error when it's saved.
+	if _ := update_settings(path, [
+		SetArg{'1001tracklists_file_comment', '\${{ file_nope }}'},
+	])
+	{
+		assert false
+	}
+}
+
 fn test_template_functions() {
 	path := new_test_db('functions')!
 	defer {
@@ -4454,6 +4511,20 @@ fn test_set_m4a() {
 	id := first_column(path, 'SELECT mix_id FROM mixes')![0]
 	png := os.join_path(dir, 'art.png')
 	assert os.execute('ffmpeg -v error -f lavfi -i color=red:s=40x30 -frames:v 1 ${os.quoted_path(png)}').exit_code == 0
+
+	// A comment can have several lines, and a mix that only has it written is
+	// still skipped.
+	mut skip_db := open_db(path)!
+	skip_db.query('CREATE TABLE skips (mix_id VARCHAR(20) NOT NULL, reason VARCHAR(500))')!
+	skip_db.query("INSERT INTO skips (mix_id, reason) VALUES (${sql_text(id)}, 'a')")!
+	skip_db.close()
+	set_mixes(path, [id], [SetArg{'file_comment', 'https://1001.tl/a\n\nTODO: check'}])!
+	// All of its lines are in the file (m4a_tags only has the first).
+	assert os.execute('ffprobe -v error -show_entries format_tags=comment -of default=noprint_wrappers=1:nokey=1 ${os.quoted_path(m4a)}').output.trim_space() == 'https://1001.tl/a\n\nTODO: check'
+	assert first_column(path, 'SELECT file_comment FROM mixes')! == [
+		'https://1001.tl/a\n\nTODO: check',
+	]
+	assert first_column(path, 'SELECT reason FROM skips')! == ['a']
 
 	// The moov of this file is after the audio, so it's written in place.
 	set_mixes(path, [id], [SetArg{'file_title', 'A Much Longer Title Than It Was'},

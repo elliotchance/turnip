@@ -216,7 +216,10 @@ fn page_sets(db_path string, id string, page string) ![]SetArg {
 		}
 	}
 
-	return tracklist_sets(tracklist_fields(settings), values, db_path)!
+	fields := tracklist_fields(settings)
+	add_mix_fields(db_path, id, fields, mut values)!
+
+	return tracklist_sets(fields, values, db_path)!
 }
 
 // page_artwork is the cover art of the page of a tracklist: the last image of

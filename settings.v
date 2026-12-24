@@ -312,7 +312,8 @@ fn tracklist_fields(settings []Setting) []TracklistField {
 
 // TemplatePart is a piece of the value of a setting: text as it is, a variable
 // (such as \${import_title}), or an expression of SQL (such as
-// \${{ UPPER(import_title) }}), which has the variables as columns.
+// \${{ UPPER(import_title) }}), which has the variables as columns, and the
+// fields of the mix as they are now (see expression_fields).
 struct TemplatePart {
 	text       string
 	variable   string
@@ -366,6 +367,43 @@ fn has_values(template string) bool {
 	return template_parts(template).any(it.variable != '' || it.expression != '')
 }
 
+// expression_fields are the fields of a mix (such as file_comment) that the
+// expressions of the value of a setting may have as columns, which are the ones
+// whose names are in them. A column of what is imported starts with import_, so
+// none is the same as one of them.
+fn expression_fields(template string) []string {
+	expressions := template_parts(template).map(it.expression).filter(it != '').join(' ').to_lower()
+	if expressions == '' {
+		return []
+	}
+
+	return file_name_variables().filter(expressions.contains(it))
+}
+
+// add_mix_fields adds the fields of a mix (by its ID) that the expressions of
+// the enabled fields have to values, as they are before anything is set, so that
+// a field can be set from what it was.
+fn add_mix_fields(db_path string, id string, fields []TracklistField, mut values map[string]string) ! {
+	mut names := map[string]bool{}
+	for field in fields {
+		if field.enabled {
+			for name in expression_fields(field.template) {
+				names[name] = true
+			}
+		}
+	}
+	if names.len == 0 {
+		return
+	}
+	result := run_query(db_path, 'SELECT ${names.keys().join(', ')} FROM mixes WHERE ${equals('mix_id', id)}')!
+	if result.rows.len == 0 {
+		return error('there is no mix ${id}')
+	}
+	for i, name in names.keys() {
+		values[name] = result.rows[0][i].text
+	}
+}
+
 // check_template_names is an error for the value of a setting that has a
 // variable that a tracklist doesn't have. Its expressions are checked by running
 // them (see update_settings).
@@ -380,8 +418,10 @@ fn check_template_names(template string) ! {
 }
 
 // render_template is the value of a setting with each variable replaced by what
-// it is, and each expression by what it is with the variables as columns of a
-// row (NULL is nothing), without spaces at the start and the end. A variable
+// it is, and each expression by what it is with the variables, and the fields of
+// the mix that it has (see add_mix_fields), as columns of a row (NULL is
+// nothing), without spaces at the start and the end. A field of the mix that
+// values doesn't have is empty (or 0). A variable
 // that isn't one stays as it is. The values are never part of the SQL, so they
 // can have anything in them. The expressions are run in the database (db_path),
 // so they can use its functions (such as one made with CREATE FUNCTION), or in
@@ -391,13 +431,17 @@ fn render_template(template string, values map[string]string, db_path string) !s
 	expressions := parts.filter(it.expression != '')
 	mut results := []string{}
 	if expressions.len > 0 {
-		columns := tracklist_variables.map(it.name)
-		row := columns.map(sql_text(values[it] or { '' })).join(', ')
+		mut columns := tracklist_variables.map(it.name)
+		mut literals := columns.map(sql_text(values[it] or { '' }))
+		for name in expression_fields(template) {
+			columns << name
+			literals << mix_literal(name, values[name] or { '' })
+		}
 		mut list := []string{}
 		for i, e in expressions {
 			list << '(${e.expression}) AS "E${i}"'
 		}
-		query := 'SELECT ${list.join(', ')} FROM (VALUES ROW(${row})) AS t (${columns.join(', ')})'
+		query := 'SELECT ${list.join(', ')} FROM (VALUES ROW(${literals.join(', ')})) AS t (${columns.join(', ')})'
 		mut db := open_vsql(if db_path == '' { ':memory:' } else { db_path })!
 		defer {
 			db.close()

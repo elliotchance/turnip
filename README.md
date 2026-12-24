@@ -1705,7 +1705,7 @@ grouping), or what the page has (such as `${import_url}`).
 `${{ ... }}` is an expression of SQL, which is replaced by what it is. It can use
 everything that a query of the app can (such as `CASE`, `COALESCE`, `NULLIF`,
 `||`, `UPPER`, `SUBSTRING` and `CAST`), and each variable is a column of the
-same name (without the `${}`). NULL is nothing. The values of the variables are
+same name (without the `${}`). NULL is nothing. The values of the columns are
 never a part of the SQL, so a quote in a title is only a quote.
 
 A part that is only there with a value, such as the location of a set at an
@@ -1724,6 +1724,23 @@ The same as a `CASE`:
 ${{ CASE WHEN import_location = '' THEN import_name ELSE import_name || ' @ ' || import_location END }}
 ```
 
+An expression also has the fields of the mix as columns (see
+[turnip mixes](#turnip-mixes)), such as `file_comment` or `mix_title`, as they
+are before anything is set. Only `mix_new_path` isn't one. So a field can be set
+from what it was, such as a comment that starts with the short link of the
+tracklist and keeps the notes that are after it (with an empty line between
+them), where a link that is already there is replaced:
+
+```
+${import_short_url}${{ U&'\000A\000A' || TRANSLATE_REGEX('^https://1001\.tl/\S+\s*' IN file_comment WITH '') }}
+```
+
+Or a grouping that is only set when the mix doesn't have one:
+
+```
+${{ COALESCE(NULLIF(file_grouping, ''), import_source) }}
+```
+
 The expressions run in the database, so they can also use its own functions,
 made with `CREATE FUNCTION` (vsql), such as one that pads an episode to three
 digits:
@@ -1738,7 +1755,7 @@ ${{ episode_number(import_episode) }}
 ```
 
 An expression that can't be run (such as one with a column that isn't a
-variable) is an error when the setting is saved, and an expression that fails
+variable or a field) is an error when the setting is saved, and an expression that fails
 for a tracklist (such as a `CAST` of what isn't a number) is an error when it's
 imported.
 

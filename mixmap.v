@@ -55,7 +55,10 @@ fn mapped_tag_sets(db_path string, id string) ![]SetArg {
 	settings := find_settings(db_path)!
 	fields := tracklist_fields(settings).filter(it.field.starts_with(file_prefix))
 
-	return tracklist_sets(fields, mix_variables(db_path, id)!, db_path)!
+	mut values := mix_variables(db_path, id)!
+	add_mix_fields(db_path, id, fields, mut values)!
+
+	return tracklist_sets(fields, values, db_path)!
 }
 
 // write_tags writes the tags of the files of mixes (by their IDs) from the
