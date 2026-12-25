@@ -300,6 +300,8 @@ fn redirect(location string) Response {
 //                            the page of /saving/<id>)
 //   GET  /saving/<id>        runs a save of a form once, with its progress
 //   GET  /covers/<id>        the image of a cover
+//   GET  /search?q=         the first mixes that have every word (see
+//                            search_mixes), as the list under the search box
 //   GET  /cover-preview?source=
 //                            the image that a cover would be set to by a file
 //                            or an address (see cover_image)
@@ -330,6 +332,18 @@ fn (mut app App) handle(method string, target string, body string, host string) 
 		return Response{
 			content_type: image_mime_type(image) or { 'application/octet-stream' }
 			body:         image.bytestr()
+		}
+	}
+
+	if url.path == '/search' && method != 'POST' {
+		query := url.query()
+		text := query.get('q') or { '' }
+		matches := search_mixes(app.db_path, text, search_limit) or {
+			return plain_response('500 Internal Server Error', err.msg())
+		}
+
+		return Response{
+			body: matches_html(matches, text, query.get('from') or { '' })
 		}
 	}
 
@@ -2859,6 +2873,7 @@ fn (t Tabs) shell(title string, current string, header string, content string) s
 <header>
 <nav>
 <h1><a href="https://github.com/elliotchance/turnip">🫜 turnip</a></h1>
+${search_html}
 ${links.join('\n')}
 <details class="menu add">
 <summary title="Add a tab">+</summary>
@@ -2875,7 +2890,7 @@ ${header}
 <main>
 ${content}
 </main>
-<script>${app_js}${editor_js}${mark_js}</script>
+<script>${app_js}${editor_js}${mark_js}${search_js}</script>
 </body>
 </html>
 '
@@ -3271,6 +3286,7 @@ const app_css = '
 	--unknown: #6f6a62;
 	--love: #c62828;
 	--invalid: rgba(229, 57, 53, 0.22);
+	--found: rgba(255, 200, 0, 0.45);
 }
 @media (prefers-color-scheme: dark) {
 	:root {
@@ -3294,6 +3310,7 @@ const app_css = '
 		--unknown: #9a958c;
 		--love: #ef5350;
 		--invalid: rgba(229, 57, 53, 0.35);
+		--found: rgba(255, 200, 0, 0.32);
 	}
 }
 * { box-sizing: border-box; }
@@ -3345,6 +3362,29 @@ nav a {
 }
 nav a:hover { color: var(--fg); }
 nav a.settings { margin-left: auto; }
+/* The search box, before the tabs so that it is always in the first row of
+   them, with what it found under it. */
+.search { position: relative; margin-right: 12px; padding: 4px 0 6px; }
+.search input { width: 200px; padding: 4px 8px; font: inherit; color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+#matches {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	z-index: 11;
+	width: min(640px, calc(100vw - 160px));
+	padding: 4px;
+	background: var(--field);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+#matches[hidden] { display: none; }
+#matches.old a { opacity: 0.5; }
+#matches p { margin: 0; padding: 6px 10px; color: var(--muted); }
+nav #matches a { display: block; margin: 0; padding: 6px 10px; border: 0; border-radius: 4px; color: var(--fg); white-space: normal; overflow-wrap: anywhere; }
+nav #matches a:hover, nav #matches a:focus-visible { background: var(--stripe); }
+nav #matches a .of-artist { color: var(--of); }
+#matches mark { color: inherit; background: var(--found); border-radius: 2px; }
 nav a[class^="of-"], nav a[class^="of-"]:hover, nav .current > a[class^="of-"] { color: var(--of); }
 nav a[class^="of-"] span { color: var(--muted); }
 /* On the page that changes fields, the fields are beside the tracklist, over

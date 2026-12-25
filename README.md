@@ -46,6 +46,7 @@ turnip is at the very beginning. What works:
 - `turnip organize` moves the files of the mixes into a directory, by their
   fields, and `-organize` does it as the fields are set.
 - `turnip settings` lists and changes the settings.
+- `turnip search` finds mixes by any part of their artist and title.
 - `turnip stats` shows the totals of everything in the database.
 
 ## Requirements
@@ -1140,6 +1141,11 @@ every field of the type with what it is (the same as
 [functions of vsql](https://vsql.readthedocs.io/en/latest/functions-index.html)
 that a query can use.
 
+Before the tabs is a search box, on every page. Typing in it lists the
+first 10 mixes that have every word (the same as
+[`turnip search`](#turnip-search)) with the words highlighted, and clicking one goes to its edit page.
+Enter does nothing.
+
 The tabs are changed in the app:
 
 - "+" after the tabs is a menu of the types. Choosing one adds a view of that
@@ -1960,6 +1966,24 @@ it is removed (and so is each directory that it was in that that leaves empty).
 
 What the database has of the mix stays with it: its ID, its listens, its
 tracklist and if it's loved.
+
+### turnip search
+
+```sh
+turnip search [--db path] <words>
+```
+
+Finds the first 10 mixes that have every word somewhere in their artist or
+title, with the newest first. A word can be any part of one, the words can be in
+any order, and case and accents don't matter, so this finds Tiësto at A State Of
+Trance 650:
+
+```sh
+turnip search tiesto trance 65
+```
+
+The app has the same search at the top of every page (see
+[turnip app](#turnip-app)).
 
 ### turnip stats
 

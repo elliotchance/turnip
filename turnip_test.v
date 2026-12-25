@@ -565,6 +565,52 @@ fn test_views() {
 	assert find_views(path)!.len == 1
 }
 
+fn test_search() {
+	path := library_db('search')!
+	defer {
+		remove_db(path)
+	}
+	ids := fn [path] (text string) []string {
+		return (search_mixes(path, text, search_limit) or { panic(err) }).map(it.id)
+	}
+	set_mixes(path, ['1aaaaaaa'], [SetArg{'title', 'Not shown'}])!
+	mut db := open_db(path)!
+	db.query('UPDATE mixes_data SET artist = \'Tiësto\', title = \'A State Of Trance 650\', "DATE" = \'2014-02-15\' WHERE id = \'1aaaaaaa\'')!
+	db.query('UPDATE mixes_data SET artist = \'Ørjan <Nilsen>\', title = \'A State Of Trance 600\', "DATE" = \'2013-03-01\' WHERE id = \'1bbbbbbb\'')!
+	db.close()
+
+	// Every word is in the artist or the title, in any order, as any part.
+	assert ids('trance') == ['1aaaaaaa', '1bbbbbbb']
+	assert ids('  50 TRAN iest ') == ['1aaaaaaa']
+	assert ids('tiësto') == ['1aaaaaaa']
+	assert ids('orjan') == ['1bbbbbbb']
+	assert ids('tiesto 600') == []
+	// What is typed is not a pattern, and is only looked for in what is shown.
+	assert ids('%') == [] && ids('not shown') == [] && ids("it's") == ['1ccccccc']
+	assert ids('') == [] && ids('  ') == []
+	assert search_mixes(path, 'trance', 1)!.map(it.id) == ['1aaaaaaa']
+	assert without_accents('ÉMILIE Straße e\u0301') == 'emilie strasse e'
+
+	// The words are marked as they are written, wherever they are.
+	assert highlight('Tiësto & TIESTO', ['tiesto']) == '<mark>Tiësto</mark> &amp; <mark>TIESTO</mark>'
+	assert highlight('A State Of Trance 650', ['tran', '65', 'rance']) == 'A State Of <mark>Trance</mark> <mark>65</mark>0'
+	assert highlight('banana <b>', ['ana', '<']) == 'b<mark>anana</mark> <mark>&lt;</mark>b&gt;'
+	assert highlight('Cafe\u0301 Ærø', ['cafe', 'ae']) == '<mark>Cafe\u0301</mark> <mark>Æ</mark>rø'
+	assert highlight('none', ['x']) == 'none' && highlight('', ['x']) == ''
+
+	mut app := App{
+		db_path: path
+	}
+	found := app.handle('GET', '/search?q=orjan&from=%2Fviews%2Fabc', '', '')
+	assert found.status == '200 OK'
+	assert found.body == '<a href="/edit/mixes?key=1bbbbbbb&amp;from=%2Fviews%2Fabc"><span class="of-artist"><mark>Ørjan</mark> &lt;Nilsen&gt;</span> A State Of Trance 600</a>'
+	assert app.handle('GET', '/search?q=nothing+has+this', '', '').body == '<p>No mixes match</p>'
+	// It's on every page, and not in a form, so that Enter does nothing.
+	page := app.handle('GET', '/settings', '', '').body
+	assert page.contains(search_html) && page.contains(search_js)
+	assert !page.all_before('id="search"').all_after_last('</form>').contains('<form')
+}
+
 fn test_view_page() {
 	path := library_db('page')!
 	defer {

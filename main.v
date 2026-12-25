@@ -409,6 +409,26 @@ fn main() {
 				}
 			},
 			cli.Command{
+				name:        'search'
+				usage:       '<words>'
+				description: 'Find the first ${search_limit} mixes (the newest first) that have every word in their artist or title. A word can be any part of one, and case and accents do not matter.'
+				flags:       [
+					cli.Flag{
+						flag:          .string
+						name:          'db'
+						description:   'The database file.'
+						default_value: [default_db_path]
+					},
+				]
+				execute:     fn (cmd cli.Command) ! {
+					if cmd.args.len == 0 {
+						return error('search needs the words to find, such as: turnip search tiesto 650')
+					}
+					print_matches(search_mixes(cmd.flags.get_string('db')!, cmd.args.join(' '),
+						search_limit)!)
+				}
+			},
+			cli.Command{
 				name:        'stats'
 				description: 'Show the totals of everything in the database.'
 				flags:       [
